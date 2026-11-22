@@ -205,6 +205,8 @@ html.dark .fmt-c-black{color:#f2f2f2}html.dark .fmt-c-navy{color:#7fb2e5}html.da
 .rich-btn:active{transform:scale(.94)}
 .rich-sw{height:24px;width:24px;min-width:24px;padding:0;border-radius:999px;border:2px solid var(--background);box-shadow:0 0 0 1px var(--input)}
 .rich-sep{width:1px;height:22px;background:var(--border);margin:0 2px}
+/* [T1] × and | symbol buttons */
+.rich-sym{min-width:38px;font-size:18px;font-weight:600}
 .rich-editor{white-space:pre-wrap;word-break:break-word;cursor:text;min-height:40px;line-height:1.5}
 .rich-editor.rich-multi{min-height:70px}
 .rich-editor:empty::before{content:attr(data-placeholder);color:var(--muted-foreground);pointer-events:none}
@@ -674,7 +676,7 @@ var DEFAULT_SETTINGS = {
   defaultPaymentTerms:"50% advance with order, 50% on delivery",
   defaultQuotationValidityDays:14,
   defaultTermsConditions:"1. Prices are valid for 14 days from the date of issue.\n2. 50% advance payment required with purchase order.\n3. Balance due on delivery unless otherwise agreed.\n4. Delivery timeframe: 10-15 working days from order confirmation.\n5. All prices include VAT at the prevailing rate.\n6. Goods remain property of Century Gate Company until full payment is received.\n7. Any disputes subject to Riyadh jurisdiction.",
-  quotationPrefix:"Q-2026-", quotationStartSeq:1, riyalSymbol:"newsym"
+  quotationPrefix:"Q-2026-", quotationStartSeq:1, riyalSymbol:"newsym", autoTimes:true
 };
 
 /* ---------------- State / persistence ---------------- */
@@ -1197,6 +1199,48 @@ function richSetSel(ed, start, end){
     var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
   }catch(e){}
 }
+/* [T1] Auto ×: digit [optional space] x/X/* [optional space] digit -> ×.
+   Only between two numbers, so words like BOX or 2PLY are never changed. */
+var TIMES_RX_END = /(\d\s?)[xX*](\s?\d)$/;
+var TIMES_RX_ALL = /(\d\s?)[xX*](?=\s?\d)/g;
+function autoTimesOn(){ return !state.settings || state.settings.autoTimes !== false; }
+function timesInText(txt){ return String(txt).replace(TIMES_RX_ALL, "$1×"); }
+/* Change the x just before the caret. Same length swap, so the caret and formatting stay put. */
+function richAutoTimes(ed){
+  try{
+    var sel = window.getSelection();
+    if(!sel || !sel.rangeCount || !sel.isCollapsed) return false;
+    var node = sel.anchorNode, off = sel.anchorOffset;
+    if(!node || node.nodeType!==3 || !ed.contains(node)) return false;
+    var before = node.nodeValue.slice(0, off), m = before.match(TIMES_RX_END);
+    if(!m) return false;
+    var at = before.length - m[0].length + m[1].length;
+    node.nodeValue = node.nodeValue.slice(0, at) + "×" + node.nodeValue.slice(at+1);
+    var r = document.createRange(); r.setStart(node, off); r.collapse(true);
+    sel.removeAllRanges(); sel.addRange(r);
+    return true;
+  }catch(e){ return false; }
+}
+/* Insert plain text at position s (replacing the selected part), keeping the formatting of the text around it. */
+function richInsertAt(ed, s, txt){
+  var multi = ed.getAttribute("data-multi")==="1";
+  var runs = domToRuns(ed, multi), out = [], pos = 0, done = false;
+  runs.forEach(function(r){
+    var a = pos, b = pos + r.text.length;
+    if(!done && s.start>=a && s.start<=b){
+      out.push({text:r.text.slice(0, s.start-a)+txt, b:r.b, c:r.c});
+      done = true;
+    } else if(b<=s.start){ out.push(r); }
+    if(done && b>s.end){ out.push({text:r.text.slice(Math.max(0,s.end-a)), b:r.b, c:r.c}); }
+    pos = b;
+  });
+  if(!done) out.push({text:txt, b:false, c:null});
+  ed.innerHTML = richEditorHtml(serializeRuns(out));
+  ed.focus();
+  richSetSel(ed, s.start+txt.length, s.start+txt.length);
+  richLastSel[ed.getAttribute("data-fk")] = {start:s.start+txt.length, end:s.start+txt.length};
+  richSave(ed);
+}
 function richCaretEnd(ed){
   try{
     var r = document.createRange(); r.selectNodeContents(ed); r.collapse(false);
@@ -1250,7 +1294,7 @@ function fmtNum(html, f){
   var cls = fmtClass(f);
   return cls ? '<span class="'+cls+'">'+html+'</span>' : String(html);
 }
-function richToolbarHtml(call){
+function richToolbarHtml(call, symbols){
   var ar = state.settings.language==="ar";
   var names = ar ? {black:"أسود",navy:"كحلي",red:"أحمر",green:"أخضر",gold:"ذهبي"} : {black:"Black",navy:"Navy",red:"Red",green:"Green",gold:"Gold"};
   var stop = ' onpointerdown="event.preventDefault()" onmousedown="event.preventDefault()"';
@@ -1262,6 +1306,11 @@ function richToolbarHtml(call){
   });
   h += '<span class="rich-sep"></span>';
   h += '<button type="button" class="rich-btn"'+stop+' title="'+(ar?"إزالة التنسيق":"Clear formatting")+'" style="font-weight:500;font-size:12px" onclick="'+call+'\'clear\')">'+(ar?"مسح":"Clear")+'</button>';
+  if(symbols){   // [T1]
+    h += '<span class="rich-sep"></span>';
+    h += '<button type="button" class="rich-btn rich-sym"'+stop+' title="'+(ar?"علامة الضرب":"Multiply sign")+'" aria-label="'+(ar?"علامة الضرب":"Multiply sign")+'" onclick="CGA.lineInsert(\'\u00D7\')">\u00D7</button>';
+    h += '<button type="button" class="rich-btn rich-sym"'+stop+' title="'+(ar?"خط فاصل":"Bar")+'" aria-label="'+(ar?"خط فاصل":"Bar")+'" onclick="CGA.lineInsert(\'|\')">|</button>';
+  }
   h += '</div>';
   return h;
 }
@@ -1270,7 +1319,7 @@ function renderLineEditor(b, isNew){
   var d = b.draftItem, lang = state.settings.language, ar = lang==="ar";
   var draftTotal = d.qty * d.unitPrice * (1-d.discountPercent/100) + (d.clicheCost||0);
   var h = '<div class="line-item-row line-open" style="border:2px solid var(--primary)">';
-  h += richToolbarHtml("CGA.lineFmt(");
+  h += richToolbarHtml("CGA.lineFmt(", true);
   h += '<div class="small muted" style="margin:-2px 0 8px">'+(ar?"حدد كلمات من الوصف، أو اضغط على خانة رقم، ثم اختر التنسيق":"Select words in the description, or tap a number box, then pick B or a color")+'</div>';
   h += '<div class="field" style="margin-bottom:8px"><label>'+t("description")+'</label>'+richField("draft.description", d.description, t("descriptionPlaceholder"), false, null, true)+'</div>';
   h += '<div class="grid3" style="margin-bottom:8px">';
@@ -1312,7 +1361,7 @@ function richField(fk, value, placeholder, multiline, extraStyle, noToolbar){
      { app:"CGC-BACKUP", v:1, exportedAt, quotationApp:{...}, orderTracker:{...} }
    Each app writes and reads only its own section and ignores the other. */
 var BACKUP_MAX_BYTES = 8*1024*1024;
-var APP_VERSION = "13 Nov 2026 · one app (3)";   // [E5] shown in Settings so you can tell which version an icon runs
+var APP_VERSION = "22 Nov 2026 · × sign";   // [E5] shown in Settings so you can tell which version an icon runs
 function isIOSDevice(){ return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==="MacIntel" && navigator.maxTouchPoints>1); }
 function isHomeScreenApp(){ return navigator.standalone===true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches); }
 function daysSince(iso){
@@ -1553,9 +1602,19 @@ window.CGA = {
     var el = document.querySelector('[data-fk="'+fk+'"]');
     if(el){ el.className = ("input "+fmtClass(d[key+"Fmt"])).trim(); el.focus(); }
   },
+  /* [T1] × / | buttons: always go into the description, at the cursor (or the end). */
+  lineInsert: function(ch){
+    var ed = document.querySelector('[data-fk="draft.description"]');
+    if(!ed) return;
+    var full = (ed.textContent||"").length;
+    var s = richGetSel(ed) || richLastSel["draft.description"] || {start:full, end:full};
+    s = {start:Math.min(s.start, full), end:Math.min(Math.max(s.end, s.start), full)};
+    richInsertAt(ed, s, ch);
+  },
   richInput: function(ed, ev){
     if(ev && ev.isComposing) return;
     richUpper(ed);
+    if(ed.getAttribute("data-rich")==="draft.description" && autoTimesOn()) richAutoTimes(ed);   // [T1]
     if(!ed.textContent && ed.innerHTML) ed.innerHTML = "";
     richSave(ed);
   },
@@ -1600,6 +1659,7 @@ window.CGA = {
     ev.preventDefault();
     var txt = ((ev.clipboardData||window.clipboardData).getData("text/plain")||"").toUpperCase().replace(/\r\n?/g,"\n");
     if(ed.getAttribute("data-multi")!=="1") txt = txt.replace(/\n+/g," ");
+    if(ed.getAttribute("data-rich")==="draft.description" && autoTimesOn()) txt = timesInText(txt);   // [T1]
     var sel = window.getSelection();
     if(!sel.rangeCount) return;
     var r = sel.getRangeAt(0); r.deleteContents();
@@ -2237,6 +2297,9 @@ function renderSettings(){
   html += '<option value="newsym" '+(f.settings.riyalSymbol==="newsym"?'selected':'')+'>\u20C1  (new riyal sign)</option>';
   html += '<option value="old" '+(f.settings.riyalSymbol==="old"?'selected':'')+'>\uFDFC  (classic riyal sign)</option>';
   html += '<option value="word" '+(f.settings.riyalSymbol==="word"?'selected':'')+'>SAR / \u0631.\u0633</option></select></div>';
+  html += '<div class="field"><label>'+(state.settings.language==="ar"?"تحويل 24x24 إلى 24×24 تلقائياً":"Auto \u00D7 (24x24 becomes 24\u00D724)")+'</label><select class="input" onchange="CGA.settingsSet(\'settings\',\'autoTimes\',this.value===\'on\')">'
+       + '<option value="on" '+(f.settings.autoTimes!==false?'selected':'')+'>'+(state.settings.language==="ar"?"تشغيل":"On")+'</option>'
+       + '<option value="off" '+(f.settings.autoTimes===false?'selected':'')+'>'+(state.settings.language==="ar"?"إيقاف":"Off")+'</option></select></div>';   // [T1]
   html += '</div>';
   html += '<button class="btn btn-primary btn-block" onclick="CGA.saveSettings()">'+t("saveSettings")+'</button>';
   html += '</div></div>';
