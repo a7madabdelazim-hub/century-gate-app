@@ -392,6 +392,10 @@ select.input option { background: #fff; color: var(--text); padding: 10px 12px; 
 .fx-table td { padding: 10px; border-top: 1px solid var(--border); vertical-align: top; color: var(--text); }
 .fx-table tbody tr:nth-child(even) td { background: #EEF6FF; }
 .fx-table .fx-c { font-weight: 700; font-size: 13px; width: 28%; }
+.fx-tag { display: inline-block; margin-top: 4px; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.fx-tag.fx-ip { background: #E3F2E4; color: #1F5E23; } .fx-tag.fx-done { background: #FDF1EC; color: #7A2A14; } .fx-tag.fx-none { background: #EEF0F3; color: #3D4555; }
+.fx-dot { display: inline-block; width: 9px; height: 9px; border-radius: 5px; margin-right: 6px; }
+.fx-dot.fx-ip { background: #2E7D32; } .fx-dot.fx-done { background: #C0502E; } .fx-dot.fx-none { background: #8A94A6; }
 .fx-table .fx-q { text-align: right; white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 /* ---- billing ---- */
@@ -2473,7 +2477,7 @@ if(typeof module!=="undefined" && module.exports) module.exports = api; else roo
 // Read-only: nothing is saved and no order is changed. pdf.js is inside this file (offline) and starts
 // only when this screen loads a PDF.
 // ============================================================
-const FACT = { byFile: {}, lines: [], month: null, q: '', pr: 'In Progress', busy: false, msg: '' };
+const FACT = { byFile: {}, lines: [], month: null, q: '', st: 'all', busy: false, msg: '' };
 const FACT_MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
 function loadPdfJs() {
@@ -2554,17 +2558,39 @@ function factLinesForOrder(o) {
   const first = factToks(o.customerName)[0] || '';
   return FACT.lines.filter(l => first.length >= 3 ? factHasName(first, l.name) : factHasName(o.customerName, l.name));
 }
-function factRows() {
-  if (FACT.q.trim()) {   // free search over every item on the sheets
-    const q = FACTORY.norm(FACT.q), who = FACT.q.trim().toUpperCase();
-    return FACT.lines.filter(l => factHasName(FACT.q, l.name) || FACTORY.norm(l.name).indexOf(q) >= 0).map(l => ({ c: who, name: l.name, qty: l.total }));
-  }
+/* [F4] Which of the customer's orders a sheet line belongs to: same name, same kind of product, same size,
+   and every word that tells this line apart from the customer's other lines (SMALL/LARGE, GRAY/ORANGE...) is
+   in the order. Only used to sort lines into In Progress / Order completed / No order found; it hides nothing. */
+function factOrderLines(o) {
+  const first = factToks(o.customerName)[0] || '', nm = first.length >= 3 ? first : o.customerName;
+  const cands = FACT.lines.filter(l => factHasName(nm, l.name) && FACTORY.typeHit(o.productType, FACTORY.norm(l.name)) && factSameSize(o, l));
+  if (!cands.length) return [];
+  const sets = cands.map(l => factToks(l.name));
+  const common = sets[0].filter(w => sets.every(t => t.indexOf(w) >= 0));
+  const ow = factToks(o.description), name = factToks(o.customerName);
+  return cands.filter((l, i) => sets[i].every(w => common.indexOf(w) >= 0 || name.indexOf(w) >= 0 || /\d/.test(w) || w.length < 3 || factInOrder(w, ow)));
+}
+const FACT_ST = { ip: 'In Progress', done: 'Order completed', none: 'No order found' };
+/* All lines found by the first name of each customer with In Progress orders, each with its status. */
+function factAllRows() {
   const rows = [], seen = {};
-  state.orders.filter(o => o.productionStatus === FACT.pr)
-    .slice().sort((a, b) => String(a.customerName).localeCompare(String(b.customerName)))
-    .forEach(o => factLinesForOrder(o).forEach(l => { if (!seen[l.key]) { seen[l.key] = 1; rows.push({ c: o.customerName, name: l.name, qty: l.total }); } }));
+  const ip = state.orders.filter(o => o.productionStatus === 'In Progress')
+    .slice().sort((a, b) => String(a.customerName).localeCompare(String(b.customerName)));
+  ip.forEach(o => factLinesForOrder(o).forEach(l => {
+    if (seen[l.key]) return; seen[l.key] = 1;
+    const own = state.orders.filter(x => x.customerName === o.customerName);
+    const hit = st => own.filter(x => st(x) && factOrderLines(x).some(m => m.key === l.key)).map(x => x.orderId);
+    const ipIds = hit(x => x.productionStatus === 'In Progress');
+    const doneIds = ipIds.length ? [] : hit(x => x.productionStatus !== 'In Progress');
+    rows.push({ c: o.customerName, name: l.name, qty: l.total, st: ipIds.length ? 'ip' : doneIds.length ? 'done' : 'none', ids: ipIds.length ? ipIds : doneIds });
+  }));
   return rows;
 }
+function factRows() {
+  const q = FACT.q.trim() ? FACTORY.norm(FACT.q) : '';
+  return factAllRows().filter(r => (FACT.st === 'all' || r.st === FACT.st) && (!q || FACTORY.norm(r.c + ' ' + r.name).indexOf(q) >= 0));
+}
+function factLabel() { return (FACT.st === 'all' ? 'All' : FACT_ST[FACT.st]) + (FACT.q.trim() ? ' · search "' + FACT.q.trim() + '"' : ''); }
 function factText(rows) {
   if (!rows.length) return '';
   const m = FACT.month ? ' ' + FACT_MON[FACT.month.m] + ' ' + FACT.month.y : '';
@@ -2573,24 +2599,24 @@ function factText(rows) {
 function factResultsHtml() {
   const rows = factRows();
   if (!rows.length) return '<div class="card p-4 text-sm" style="color:var(--sub);text-align:center;">No items found on the production sheets</div>';
-  const title = FACT.q.trim() ? 'Search “' + esc(FACT.q.trim()) + '”' : esc(FACT.pr) + ' orders';
+  const title = esc(factLabel());
   return `
     <div class="fx-cap">${title} · ${rows.length} item${rows.length > 1 ? 's' : ''}</div>
     <div class="card" style="padding:0;overflow:hidden;">
       <table class="fx-table">
         <thead><tr><th scope="col">Customer</th><th scope="col">Item on production sheet</th><th scope="col" class="fx-q">Qty</th></tr></thead>
-        <tbody>${rows.map(r => `<tr><td class="fx-c">${esc(r.c)}</td><td>${esc(r.name)}</td><td class="fx-q">${Math.round(r.qty).toLocaleString('en-US')}</td></tr>`).join('')}</tbody>
+        <tbody>${rows.map(r => `<tr><td class="fx-c">${esc(r.c)}</td><td>${esc(r.name)}<br><span class="fx-tag fx-${r.st}">${FACT_ST[r.st]}${r.ids.length ? ' · ' + esc(r.ids.slice(0, 2).join(', ')) + (r.ids.length > 2 ? '…' : '') : ''}</span></td><td class="fx-q">${Math.round(r.qty).toLocaleString('en-US')}</td></tr>`).join('')}</tbody>
       </table>
     </div>
     <div class="flex gap-2 flex-wrap">
-      <button data-action="factory-copy" class="btn btn-ghost"><i data-lucide="copy" class="w-4 h-4"></i> Copy</button>
-      <button data-action="factory-wa" class="btn btn-primary"><i data-lucide="send" class="w-4 h-4"></i> Share to WhatsApp</button>
+      <button data-action="factory-copy" class="btn btn-ghost"><i data-lucide="copy" class="w-4 h-4"></i> Copy text</button>
+      <button data-action="factory-wa" class="btn btn-primary"><i data-lucide="send" class="w-4 h-4"></i> Share picture to WhatsApp</button>
     </div>`;
 }
 function renderFactoryContent() {
   const files = Object.keys(FACT.byFile).map(k => FACT.byFile[k]);
-  const counts = {};
-  state.orders.forEach(o => { counts[o.productionStatus] = (counts[o.productionStatus] || 0) + 1; });
+  const all = FACT.lines.length ? factAllRows() : [], counts = { all: all.length, ip: 0, done: 0, none: 0 };
+  all.forEach(r => { counts[r.st]++; });
   return `
     ${pageHeader('Factory sheets', 'Your order items on the factory production PDFs', '<button data-action="set-view" data-view="orders" class="btn btn-ghost"><i data-lucide="chevron-left" class="w-4 h-4"></i> Orders</button>')}
     <div class="card p-4 space-y-3 fade-up">
@@ -2600,21 +2626,91 @@ function renderFactoryContent() {
     </div>
     ${FACT.lines.length ? `
     <div class="space-y-3 fade-up">
-      <div class="flex gap-2 flex-wrap" role="group" aria-label="Production filter">
-        ${['In Progress', 'Completed'].map(k => `<button data-action="factory-pr" data-pr="${k}" aria-pressed="${FACT.pr === k}" class="btn btn-sm ${FACT.pr === k ? 'btn-primary' : 'btn-ghost'}">${k} (${counts[k] || 0})</button>`).join('')}
+      <p class="text-sm" style="color:var(--sub);">Items on the sheets for customers with In Progress orders</p>
+      <div class="flex gap-2 flex-wrap" role="group" aria-label="Status filter">
+        ${['all', 'ip', 'done', 'none'].map(k => `<button data-action="factory-st" data-st="${k}" aria-pressed="${FACT.st === k}" class="btn btn-sm ${FACT.st === k ? 'btn-primary' : 'btn-ghost'}">${k === 'all' ? '' : `<i class="fx-dot fx-${k}"></i>`}${k === 'all' ? 'All' : FACT_ST[k]} (${counts[k]})</button>`).join('')}
       </div>
       <div class="relative">
         <i data-lucide="search" class="w-4 h-4" style="position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--sub);"></i>
-        <input id="factory-search" type="search" class="input" style="padding-left:36px;text-transform:uppercase;" placeholder="Search the production sheets" aria-label="Search the production sheets" autocomplete="off" value="${attr(FACT.q)}">
+        <input id="factory-search" type="search" class="input" style="padding-left:36px;text-transform:uppercase;" placeholder="Search this table" aria-label="Search this table" autocomplete="off" value="${attr(FACT.q)}">
       </div>
       <div id="factory-results" class="space-y-3">${factResultsHtml()}</div>
     </div>` : ''}`;
 }
 function factCopy() {
   const t = factText(factRows());
-  if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => toast('Copied', 'Paste it in WhatsApp'), () => toast('Copy failed', 'Use Share to WhatsApp instead', 'destructive'));
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => toast('Copied', 'Paste it in WhatsApp'), () => toast('Copy failed', 'Use Share picture instead', 'destructive'));
 }
-function factWhatsApp() { window.open('https://wa.me/?text=' + encodeURIComponent(factText(factRows())), '_blank'); }
+/* [F3] Draws the factory table as a PNG for WhatsApp. Plain canvas, no extra library.
+   rows: [{c, name, qty}], info: {title, sub}. Returns a canvas 1080px wide. */
+function factPicture(rows, info) {
+  const W = 1080, PAD = 48, SCALE = 1;
+  const colC = 260, colQ = 150, colN = W - PAD * 2 - colC - colQ;
+  const FONT = '-apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+  const meas = document.createElement('canvas').getContext('2d');
+  function wrap(text, width, font) {
+    meas.font = font; const words = String(text).split(' '), lines = []; let cur = '';
+    words.forEach(w => { const t = cur ? cur + ' ' + w : w; if (meas.measureText(t).width <= width || !cur) cur = t; else { lines.push(cur); cur = w; } });
+    if (cur) lines.push(cur); return lines;
+  }
+  const fRow = '500 30px ' + FONT, fCust = '700 28px ' + FONT, LH = 40;
+  const laid = rows.map(r => {
+    const n = wrap(r.name, colN - 28, fRow), c = wrap(r.c, colC - 28, fCust);
+    return { r, n, c, h: Math.max(n.length, c.length) * LH + 32 };
+  });
+  const HEAD = 200, TH = 64, FOOT = 90;
+  const H = HEAD + TH + laid.reduce((a, x) => a + x.h, 0) + FOOT;
+  const cv = document.createElement('canvas'); cv.width = W * SCALE; cv.height = H * SCALE;
+  const g = cv.getContext('2d'); g.scale(SCALE, SCALE);
+  g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, W, H);
+  // header band
+  g.fillStyle = '#0A2540'; g.fillRect(0, 0, W, HEAD);
+  g.fillStyle = '#E3C77A'; g.fillRect(0, HEAD - 8, W, 8);
+  g.fillStyle = '#FFFFFF'; g.font = '700 46px ' + FONT; g.textBaseline = 'alphabetic';
+  g.fillText(info.title, PAD, 86);
+  g.fillStyle = '#C9D6E6'; g.font = '500 30px ' + FONT; g.fillText(info.sub, PAD, 140);
+  // table head
+  let y = HEAD + 16;
+  g.fillStyle = '#EEF2F7'; g.fillRect(PAD, y, W - PAD * 2, TH);
+  g.fillStyle = '#0A2540'; g.font = '700 26px ' + FONT;
+  g.fillText('CUSTOMER', PAD + 16, y + 42); g.fillText('ITEM ON PRODUCTION SHEET', PAD + colC + 16, y + 42);
+  g.textAlign = 'right'; g.fillText('QTY', W - PAD - 16, y + 42); g.textAlign = 'left';
+  y += TH;
+  // rows
+  laid.forEach((x, i) => {
+    g.fillStyle = i % 2 ? '#EEF6FF' : '#FFFFFF'; g.fillRect(PAD, y, W - PAD * 2, x.h);
+    g.fillStyle = '#0A2540'; g.font = fCust; x.c.forEach((t, k) => g.fillText(t, PAD + 16, y + 44 + k * LH));
+    g.fillStyle = '#0F1B2D'; g.font = fRow; x.n.forEach((t, k) => g.fillText(t, PAD + colC + 16, y + 44 + k * LH));
+    g.font = '700 32px ' + FONT; g.textAlign = 'right'; g.fillText(Math.round(x.r.qty).toLocaleString('en-US'), W - PAD - 16, y + 44); g.textAlign = 'left';
+    g.fillStyle = '#DCE2EA'; g.fillRect(PAD, y + x.h - 1, W - PAD * 2, 1);
+    y += x.h;
+  });
+  g.strokeStyle = '#DCE2EA'; g.lineWidth = 2; g.strokeRect(PAD, HEAD + 16, W - PAD * 2, y - HEAD - 16);
+  g.fillStyle = '#4A5468'; g.font = '500 24px ' + FONT;
+  g.fillText(rows.length + ' item' + (rows.length === 1 ? '' : 's') + ' · from the factory production sheets', PAD, y + 56);
+  return cv;
+}
+/* Share the picture: iPhone share sheet (pick WhatsApp); where sharing files isn't possible, save the image. */
+function factSharePicture(cv, fileName) {
+  return new Promise(res => cv.toBlob(res, 'image/png')).then(blob => {
+    const file = new File([blob], fileName, { type: 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) return navigator.share({ files: [file] }).then(() => 'shared', e => (e && e.name === 'AbortError') ? 'cancelled' : Promise.reject(e));
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fileName; document.body.appendChild(a); a.click(); a.remove();
+    return 'saved';
+  });
+}
+/* [F3] the table on screen (filter + search) as a picture, through the iPhone share sheet */
+function factWhatsApp() {
+  const rows = factRows();
+  if (!rows.length) return toast('Nothing to share', 'The table is empty', 'destructive');
+  const d = new Date();
+  const what = factLabel();
+  const sheets = FACT.month ? ' · ' + FACT_MON[FACT.month.m] + ' ' + FACT.month.y + ' sheets' : '';
+  const cv = factPicture(rows, { title: 'Century Gate – Factory production', sub: what + sheets + ' · ' + d.getDate() + ' ' + FACT_MON[d.getMonth()] + ' ' + d.getFullYear() });
+  factSharePicture(cv, 'factory-production-' + d.toISOString().slice(0, 10) + '.png').then(r => {
+    if (r === 'saved') toast('Picture saved', 'Sharing pictures is not available here. Send it from Photos or Files.');
+  }, e => toast('Could not share', String((e && e.message) || e), 'destructive'));
+}
 
 function renderMainContent() {
   const mc = document.getElementById('main-content');
@@ -4662,7 +4758,7 @@ function saveForm() {
 // Each app writes and reads only its own section and ignores the other.
 // ============================================================
 const BACKUP_MAX_BYTES = 8 * 1024 * 1024;   // refuse absurdly large files
-const APP_VERSION = '2 Dec 2026 · factory names';        // [E5] shown in Settings so you can tell which version an icon runs
+const APP_VERSION = '2 Dec 2026 · factory status filter';        // [E5] shown in Settings so you can tell which version an icon runs
 const ALL_STORAGE_KEYS = () => [STORAGE_KEY, CUSTOMERS_STORAGE_KEY, GROUPS_STORAGE_KEY, BATCHES_STORAGE_KEY, SETTINGS_STORAGE_KEY];
 
 function isIOSDevice() {
@@ -5873,7 +5969,7 @@ function handleDelegatedClick(e) {
     case 'import-quote':    return openQuoteImport();
     case 'go-quotes':       window.location.href = 'index.html'; return;
     case 'factory-upload':  return factPick();                                   // [F1]
-    case 'factory-pr':      FACT.pr = el.dataset.pr; return render();
+    case 'factory-st':      FACT.st = el.dataset.st; return render();   // [F4]
     case 'factory-copy':    return factCopy();
     case 'factory-wa':      return factWhatsApp();
     case 'backup-export':   return exportBackup();
