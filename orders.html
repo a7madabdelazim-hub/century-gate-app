@@ -2292,13 +2292,15 @@ function parsePage(items){
   var byY = {};
   items.forEach(function(i){ (byY[i.y] = byY[i.y] || []).push(i); });
   var headY = null, dayX = {}, totalX = null, pkX = null;
+  // [F6] header row = the top row holding day 1 and day 2 plus day 3 or a TOTAL label
+  // (early in the month the sheet only has days 1-2, e.g. the 2 Dec files)
   Object.keys(byY).forEach(function(y){
-    var row = byY[y], ones = row.filter(function(i){ return i.s==="1"||i.s==="2"||i.s==="3"; });
-    if(ones.length===3 && headY===null){
-      headY = +y;
-      row.forEach(function(i){ if(isNum(i.s) && +i.s>=1 && +i.s<=31) dayX[+i.s] = i.x; if(/^TOTAL$/i.test(i.s)) totalX = i.x; if(/^PK$/i.test(i.s)) pkX = i.x; });
-    }
+    var row = byY[y], has = function(t){ return row.some(function(i){ return i.s===t; }); };
+    if(has("1") && has("2") && (has("3") || row.some(function(i){ return /^TOTAL$/i.test(i.s); })) && (headY===null || +y > headY)) headY = +y;
   });
+  if(headY!==null) (function(row){
+      row.forEach(function(i){ if(isNum(i.s) && +i.s>=1 && +i.s<=31) dayX[+i.s] = i.x; if(/^TOTAL$/i.test(i.s)) totalX = i.x; if(/^PK$/i.test(i.s)) pkX = i.x; });
+  })(byY[headY]);
   if(headY===null) return [];
   var days = Object.keys(dayX).map(Number), lastDay = Math.max.apply(null, days);
   var day1X = dayX[1];
@@ -2326,7 +2328,8 @@ function parsePage(items){
     best.dy[col] = bd;
     if(col==="T") best.total = v; else best.days[col] = v;
   });
-  return anchors.filter(function(a){ return !/\bTOTAL\b/i.test(a.name) && !/PRODUCTION REPORT/i.test(a.name); })
+  // [F6] a pack size or unit ("4000 PCS", "CTNS") is not an item
+  return anchors.filter(function(a){ return !/\bTOTAL\b/i.test(a.name) && !/PRODUCTION REPORT/i.test(a.name) && !/^(\d[\d.,]*\s*(K|PCS|KGS?|CTNS?)?|CTNS?|PCS|KGS?|PK)$/i.test(a.name); })
     .map(function(a){
       var sum = 0; Object.keys(a.days).forEach(function(k){ sum += a.days[k]; });
       var total = a.total===null ? sum : a.total;
@@ -4784,7 +4787,7 @@ function saveForm() {
 // Each app writes and reads only its own section and ignores the other.
 // ============================================================
 const BACKUP_MAX_BYTES = 8 * 1024 * 1024;   // refuse absurdly large files
-const APP_VERSION = '2 Dec 2026 · factory in progress + ask';        // [E5] shown in Settings so you can tell which version an icon runs
+const APP_VERSION = '2 Dec 2026 · factory reads new month';        // [E5] shown in Settings so you can tell which version an icon runs
 const ALL_STORAGE_KEYS = () => [STORAGE_KEY, CUSTOMERS_STORAGE_KEY, GROUPS_STORAGE_KEY, BATCHES_STORAGE_KEY, SETTINGS_STORAGE_KEY];
 
 function isIOSDevice() {
