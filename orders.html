@@ -2533,8 +2533,10 @@ function factToks(t) { return FACTORY.norm(String(t).toUpperCase().replace(/&/g,
 function factHasName(cust, line) {
   const c = factToks(cust).join(''), lt = factToks(line), whole = lt.join(''), starts = {};
   if (!c) return false;
-  let pos = 0; lt.forEach(t => { starts[pos] = 1; pos += t.length; });
-  for (let i = whole.indexOf(c); i >= 0; i = whole.indexOf(c, i + 1)) if (starts[i]) return true;
+  // [F2] the name must start AND end on whole words (SOP must not match "MRI SO PLAIN"; FATTBOY matches "FATT BOY")
+  const ends = {};
+  let pos = 0; lt.forEach(t => { starts[pos] = 1; pos += t.length; ends[pos] = 1; });
+  for (let i = whole.indexOf(c); i >= 0; i = whole.indexOf(c, i + 1)) if (starts[i] && ends[i + c.length]) return true;
   return false;
 }
 function factSameSize(order, line) {
@@ -2545,13 +2547,12 @@ function factSameSize(order, line) {
 function factInOrder(word, orderWords) { return orderWords.some(w => w === word || (word.length >= 6 && FACTORY.dist(w, word) <= 2)); }
 /* Sheet lines for one order: same customer name, same kind of product, same size, and every word that tells
    this sheet line apart from the customer's other lines (SMALL/LARGE, GRAY/ORANGE...) is in the order. */
+/* [F2] 2 Dec 2026: match by customer/brand name only, item details ignored (his choice).
+   The first word of the customer name is enough (BLOOM ROASTERY -> BLOOM, BHAR W NAR -> BHAR);
+   names whose first word is shorter than 3 letters use the whole name. */
 function factLinesForOrder(o) {
-  const cands = FACT.lines.filter(l => factHasName(o.customerName, l.name) && FACTORY.typeHit(o.productType, FACTORY.norm(l.name)) && factSameSize(o, l));
-  if (!cands.length) return [];
-  const sets = cands.map(l => factToks(l.name));
-  const common = sets[0].filter(w => sets.every(t => t.indexOf(w) >= 0));
-  const ow = factToks(o.description), name = factToks(o.customerName);
-  return cands.filter((l, i) => sets[i].every(w => common.indexOf(w) >= 0 || name.indexOf(w) >= 0 || /\d/.test(w) || w.length < 3 || factInOrder(w, ow)));
+  const first = factToks(o.customerName)[0] || '';
+  return FACT.lines.filter(l => first.length >= 3 ? factHasName(first, l.name) : factHasName(o.customerName, l.name));
 }
 function factRows() {
   if (FACT.q.trim()) {   // free search over every item on the sheets
@@ -4661,7 +4662,7 @@ function saveForm() {
 // Each app writes and reads only its own section and ignores the other.
 // ============================================================
 const BACKUP_MAX_BYTES = 8 * 1024 * 1024;   // refuse absurdly large files
-const APP_VERSION = '30 Nov 2026 · factory sheets';        // [E5] shown in Settings so you can tell which version an icon runs
+const APP_VERSION = '2 Dec 2026 · factory names';        // [E5] shown in Settings so you can tell which version an icon runs
 const ALL_STORAGE_KEYS = () => [STORAGE_KEY, CUSTOMERS_STORAGE_KEY, GROUPS_STORAGE_KEY, BATCHES_STORAGE_KEY, SETTINGS_STORAGE_KEY];
 
 function isIOSDevice() {
