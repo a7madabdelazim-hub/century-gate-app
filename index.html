@@ -853,6 +853,16 @@ function nowISO(){ return new Date().toISOString(); }
 function computeLineTotal(item){
   return item.qty * item.unitPrice * (1 - item.discountPercent/100) + (item.clicheCost || 0);
 }
+// [T1] The part of a quotation the customer took: the items that became orders (by line id, or by description for
+// older imports). A quotation with no orders yet counts in full. Only the dashboard uses this; the PDF never does.
+function soldPart(q, orders){
+  var mine = (Array.isArray(orders) ? orders : []).filter(function(o){ return o && o.quotationRef===q.number; });
+  if(!mine.length) return q;
+  var ids = {}, descs = {};
+  mine.forEach(function(o){ if(o.quotationLineId) ids[o.quotationLineId] = 1; descs[String(o.description||"")] = 1; });
+  var lines = trackerLines(q);
+  return Object.assign({}, q, { items: (q.items||[]).filter(function(it, i){ return (it.id && ids[it.id]) || descs[lines[i].description]; }) });
+}
 function computeQuotationTotals(q){
   var itemsSubtotal = q.items.reduce(function(sum,it){ return sum + computeLineTotal(it); }, 0);
   var afterGlobalDiscount = itemsSubtotal * (1 - q.globalDiscountPercent/100);
@@ -1314,7 +1324,7 @@ function richField(fk, value, placeholder, multiline, extraStyle, noToolbar){
      { app:"CGC-BACKUP", v:1, exportedAt, quotationApp:{...}, orderTracker:{...} }
    Each app writes and reads only its own section and ignores the other. */
 var BACKUP_MAX_BYTES = 8*1024*1024;
-var APP_VERSION = "8 Dec 2026 · soft colour";
+var APP_VERSION = "8 Dec 2026 · pick items";
 /* [S3] The PDF tools (kept as text in this file) start only when a PDF is made, so opening the app is faster.
    Runs the stored code once, synchronously, so the code right after this call can use it. */
 function cgStartLibs(ids){
@@ -1837,7 +1847,8 @@ function renderDashboard(){
   var now = new Date(), month = now.getMonth(), year = now.getFullYear();
   var todays = q.filter(function(x){ return new Date(x.date).toDateString()===todayStr; });
   var thisMonth = q.filter(function(x){ var d=new Date(x.date); return d.getMonth()===month && d.getFullYear()===year; });
-  var monthlySalesTotal = thisMonth.filter(function(x){ return x.status==="accepted"||x.status==="invoiced"; }).reduce(function(s,x){ return s+computeQuotationTotals(x).grandTotal; },0);
+  var trackerOrders = CGC.read(CGC.T.orders);
+  var monthlySalesTotal = thisMonth.filter(function(x){ return x.status==="accepted"||x.status==="invoiced"; }).reduce(function(s,x){ return s+computeQuotationTotals(soldPart(x, trackerOrders)).grandTotal; },0);
   var pending = q.filter(function(x){ return x.status==="sent"||x.status==="draft"; });
   var acceptedCount = q.filter(function(x){ return x.status==="accepted"||x.status==="invoiced"; }).length;
   var nonDraftCount = q.filter(function(x){ return x.status!=="draft"; }).length;

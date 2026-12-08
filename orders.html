@@ -2429,7 +2429,7 @@ function saveForm() {
 // Each app writes and reads only its own section and ignores the other.
 // ============================================================
 const BACKUP_MAX_BYTES = 8 * 1024 * 1024;   // refuse absurdly large files
-const APP_VERSION = '8 Dec 2026 · company from Quotes';
+const APP_VERSION = '8 Dec 2026 · pick items';
 /* [S3] The PDF tools (kept as text in this file) start only when a PDF is made, so opening the app is faster.
    Runs the stored code once, synchronously, so the code right after this call can use it. */
 function cgStartLibs(ids){
@@ -2781,6 +2781,7 @@ function openQuoteImport(handedText) {
         status: !match ? 'new' : (changes.length ? 'changed' : 'same'),
         changes,
         locked: !!(match && orderIsLocked(match)),
+        pick: existing.length === 0,
       };
     });
 
@@ -2797,10 +2798,11 @@ function openQuoteImport(handedText) {
   // Which lines each import choice creates / updates.
   function plan() {
     const again = R.existing.length > 0;
-    const create = R.lines.filter(l => (again && R.mode === 'all') ? true : l.status === 'new');
+    const candidates = R.lines.filter(l => (again && R.mode === 'all') ? true : l.status === 'new');
+    const create = candidates.filter(l => l.pick);   // [T1] only ticked lines become orders
     const update = (again && R.mode === 'update') ? R.lines.filter(l => l.status === 'changed' && !l.locked) : [];
     const skipped = (again && R.mode === 'update') ? R.lines.filter(l => l.status === 'changed' && l.locked) : [];
-    return { again, create, update, skipped };
+    return { again, candidates, create, update, skipped };
   }
 
   function drawReview() {
@@ -2845,7 +2847,13 @@ function openQuoteImport(handedText) {
       '<div class="space-y-1.5"><label class="text-xs font-semibold">Deadline for new orders (optional)</label><input type="date" id="qi-deadline" class="input" value="' + attr(R.deadline) + '"></div></div>';
 
     // ----- lines
-    const willCreate = new Set(pl.create);
+    const willCreate = new Set(pl.create), canPick = new Set(pl.candidates);
+    if (pl.candidates.length) {
+      const nOn = pl.create.length;
+      h += '<div class="flex items-center justify-between gap-2"><span class="text-sm font-bold">' + nOn + ' of ' + pl.candidates.length + ' ticked</span>' +
+        (pl.candidates.length > 1 ? '<button type="button" id="qi-all" class="btn btn-ghost btn-sm">' + (nOn === pl.candidates.length ? 'Untick all' : 'Tick all') + '</button>' : '') + '</div>' +
+        (pl.again && R.mode !== 'all' ? '<p class="text-[12px]" style="color: var(--sub);">This quotation already has orders, so the other items start unticked. Tick only what the customer accepted.</p>' : '');
+    }
     R.lines.forEach((l, i) => {
       const creating = willCreate.has(l);
       const bad = R.tried && creating && (!l.productType || !l.unit);
@@ -2853,8 +2861,11 @@ function openQuoteImport(handedText) {
       if (l.status === 'new') chip = '<span class="chip chip-info" data-line-status="new">New line</span>';
       else if (l.status === 'same') chip = '<span class="chip chip-success" data-line-status="same">Already imported · ' + esc(l.match.orderId) + '</span>';
       else chip = '<span class="chip chip-warning" data-line-status="changed">Changed · ' + esc(l.match.orderId) + (l.locked ? ' · locked' : '') + '</span>';
-      h += '<div class="rounded-xl p-3 space-y-2" style="border: ' + (bad ? '2px solid var(--danger)' : '1px solid var(--border)') + ';">' +
-        '<div class="flex justify-between gap-2 flex-wrap"><span class="font-bold text-sm">' + (i + 1) + '. ' + esc(l.desc) + '</span>' + chip + '</div>';
+      h += '<div class="rounded-xl p-3 space-y-2" style="border: ' + (bad ? '2px solid var(--danger)' : '1px solid var(--border)') + ';' + (canPick.has(l) && !l.pick ? 'opacity:.6;' : '') + '">' +
+        '<div class="flex justify-between gap-2 flex-wrap">' + (canPick.has(l)
+          ? '<label class="flex items-start gap-2 cursor-pointer font-bold text-sm" style="flex:1 1 200px;"><input type="checkbox" data-qi-pick="' + i + '" ' + (l.pick ? 'checked' : '') + ' style="width:22px;height:22px;margin:0;flex:0 0 auto;accent-color:#0A2540;" aria-label="Make an order for item ' + (i + 1) + '"><span>' + (i + 1) + '. ' + esc(l.desc) + '</span></label>'
+          : '<span class="font-bold text-sm">' + (i + 1) + '. ' + esc(l.desc) + '</span>') + chip + '</div>' +
+        (canPick.has(l) && !l.pick ? '<p class="text-[12px]" style="color: var(--sub);">Not ticked: no order for this item.</p>' : '');
       if (l.status === 'changed') {
         h += '<p class="text-[12.5px]" style="color: var(--warning);">' + esc(l.changes.join(' · ')) +
           (l.locked ? ' — this order is already invoiced or shipped, so it is never changed here. Fix it by hand.' : '') + '</p>';
@@ -2897,9 +2908,11 @@ function openQuoteImport(handedText) {
     if (nC && nU) label = 'Create ' + nC + ' and update ' + nU;
     else if (nC) label = 'Create ' + nC + ' order' + (nC === 1 ? '' : 's');
     else if (nU) label = 'Update ' + nU + ' order' + (nU === 1 ? '' : 's');
-    h += '<div ' + FOOT + '><button id="qi-cancel" class="btn btn-ghost">' + (label ? 'Cancel' : 'Close') + '</button>' +
+    const noneTicked = !label && pl.candidates.length > 0;
+    h += '<div ' + FOOT + '><button id="qi-cancel" class="btn btn-ghost">' + (label || noneTicked ? 'Cancel' : 'Close') + '</button>' +
       (pl.again ? '<button id="qi-copy" class="btn btn-ghost"><i data-lucide="copy" class="w-4 h-4"></i> Copy order numbers</button>' : '') +
-      (label ? '<button id="qi-create" class="btn btn-primary ml-auto"><i data-lucide="check" class="w-4 h-4"></i> ' + label + '</button>' : '') + '</div>';
+      (label ? '<button id="qi-create" class="btn btn-primary ml-auto"><i data-lucide="check" class="w-4 h-4"></i> ' + label + '</button>' : '') +
+      (noneTicked ? '<button class="btn btn-primary ml-auto" disabled>Tick at least one item</button>' : '') + '</div>';
     card.innerHTML = h;
     if (window.lucide) lucide.createIcons();
 
@@ -2912,6 +2925,8 @@ function openQuoteImport(handedText) {
     card.querySelectorAll('input[name="qi-mode"]').forEach(el => el.addEventListener('change', () => { R.mode = el.value; R.tried = false; drawReview(); }));
     card.querySelectorAll('[data-qi-type]').forEach(el => el.addEventListener('change', () => { const l = R.lines[+el.dataset.qiType]; l.productType = el.value; l.typeFrom = ''; }));
     card.querySelectorAll('[data-qi-otype]').forEach(el => el.addEventListener('change', () => { R.lines[+el.dataset.qiOtype].orderType = el.value; }));
+    card.querySelectorAll('[data-qi-pick]').forEach(el => el.addEventListener('change', () => { R.lines[+el.dataset.qiPick].pick = el.checked; R.tried = false; drawReview(); }));
+    const all = card.querySelector('#qi-all'); if (all) all.addEventListener('click', () => { const v = pl.candidates.some(l => !l.pick); pl.candidates.forEach(l => { l.pick = v; }); drawReview(); });
     card.querySelectorAll('[data-qi-unit]').forEach(el => el.addEventListener('change', () => { R.lines[+el.dataset.qiUnit].unit = el.value; }));
   }
 
