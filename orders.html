@@ -1065,7 +1065,6 @@ let state = {
 
   // customers
   customers: [],            // master records (contact info) keyed by group name
-  customerGroups: {},       // { ALIAS_NAME_UPPER: 'MASTER NAME' }
 
   settingsOpen: false,      // backup & restore screen
   batches: [],              // old invoice batches: kept in saved data, no longer shown
@@ -1081,7 +1080,7 @@ let state = {
    and checked before use. */
 var CGC = (function(){
   var Q_KEY = "century-gate-app-v2";
-  var T = { orders:"century-gate-orders", customers:"century-gate-customers", groups:"century-gate-customer-groups",
+  var T = { orders:"century-gate-orders", customers:"century-gate-customers",
             batches:"century-gate-invoice-batches", settings:"century-gate-settings" };
   var HANDOFF = "cgc-handoff";
   var MAX = 8*1024*1024;
@@ -1105,14 +1104,14 @@ var CGC = (function(){
     return { customers: qa.customers, quotations: qa.quotations, company: isObj(qa.company)?qa.company:{}, settings: isObj(qa.settings)?qa.settings:{}, meta: isObj(qa.meta)?qa.meta:{} };
   }
   function cleanTracker(t){
-    return { orders: t.orders, customers: Array.isArray(t.customers)?t.customers:[], customerGroups: isObj(t.customerGroups)?t.customerGroups:{},
+    return { orders: t.orders, customers: Array.isArray(t.customers)?t.customers:[],
              batches: Array.isArray(t.batches)?t.batches:[], settings: isObj(t.settings)?t.settings:{} };
   }
   /* What is saved on this device right now (null when that part has never been saved or is unreadable). */
   function quotationSection(){ var s = read(Q_KEY); return checkQuotation(s)==="" ? cleanQuotation(s) : null; }
   function trackerSection(){
     if(!has(T.orders)) return null;
-    var t = { orders: read(T.orders), customers: read(T.customers), customerGroups: read(T.groups), batches: read(T.batches), settings: read(T.settings) };
+    var t = { orders: read(T.orders), customers: read(T.customers), batches: read(T.batches), settings: read(T.settings) };
     return checkTracker(t)==="" ? cleanTracker(t) : null;
   }
   function writeQuotation(qa){ localStorage.setItem(Q_KEY, JSON.stringify(cleanQuotation(qa))); }
@@ -1120,7 +1119,6 @@ var CGC = (function(){
     var c = cleanTracker(t);
     localStorage.setItem(T.orders, JSON.stringify(c.orders));
     localStorage.setItem(T.customers, JSON.stringify(c.customers));
-    localStorage.setItem(T.groups, JSON.stringify(c.customerGroups));
     localStorage.setItem(T.batches, JSON.stringify(c.batches));
     localStorage.setItem(T.settings, JSON.stringify(c.settings));
   }
@@ -1188,7 +1186,6 @@ var CGC = (function(){
 
 const STORAGE_KEY = 'century-gate-orders';
 const CUSTOMERS_STORAGE_KEY = 'century-gate-customers';
-const GROUPS_STORAGE_KEY = 'century-gate-customer-groups';
 
 // [D4] Keys whose saved value could not be read. Writes to them are refused
 // until the user restores a backup or chooses "Start fresh", so damaged data
@@ -1251,18 +1248,6 @@ function loadCustomerMasters() {
 }
 function saveCustomerMasters() { safeSet(CUSTOMERS_STORAGE_KEY, JSON.stringify(state.customers)); }
 
-function loadCustomerGroups() {
-  const stored = safeGet(GROUPS_STORAGE_KEY);
-  if (stored) {
-    try {
-      const parsed = JSON.parse(stored);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) { state.customerGroups = parsed; return; }
-      quarantineKey(GROUPS_STORAGE_KEY, stored);
-    } catch (e) { console.warn('Failed to parse customer groups', e); quarantineKey(GROUPS_STORAGE_KEY, stored); }
-  }
-  state.customerGroups = {};
-}
-function saveCustomerGroups() { safeSet(GROUPS_STORAGE_KEY, JSON.stringify(state.customerGroups)); }
 
 // ------------------------------------------------------------
 // BILLING STORAGE — sent batches and the accountant's details
@@ -1306,66 +1291,42 @@ function saveSettings() { safeSet(SETTINGS_STORAGE_KEY, JSON.stringify(state.set
 
 
 // ============================================================
-// CUSTOMER ALIAS / MERGE LAYER
-// ------------------------------------------------------------
-// Orders always keep the customer name exactly as it was typed.
-// state.customerGroups maps a typed name -> the master (group)
-// name it should be displayed under. The
-// mapping is permanent, so any future order typed with an alias
-// automatically rolls up under its master.
+// COMPANY OF AN ORDER (8 Dec 2026)
+// The order keeps the brand exactly as typed. Its company is the Quotes page customer
+// with the same Customer Number; with no match there is no company.
 // ============================================================
 function normName(name) {
   return String(name == null ? '' : name).trim().toUpperCase();
 }
-
-// Resolve a typed order name to its display/group name.
-// Follows alias chains defensively (max 10 hops) so a merge of a
-// merge can never produce an infinite loop.
-function resolveCustomerName(rawName) {
-  let current = String(rawName == null ? '' : rawName).trim();
-  if (!current) return 'UNKNOWN';
-  const seen = new Set();
-  for (let i = 0; i < 10; i++) {
-    const key = normName(current);
-    if (seen.has(key)) break;
-    seen.add(key);
-    const next = state.customerGroups[key];
-    if (!next || normName(next) === key) break;
-    current = next;
+let _quoteCompanies = null;   // Customer Number -> company name; read once per page open
+function quoteCompany(customerNumber) {
+  if (!_quoteCompanies) {
+    _quoteCompanies = {};
+    const qa = CGC.read(CGC.Q_KEY);
+    (qa && Array.isArray(qa.customers) ? qa.customers : []).forEach(c => {
+      if (c && c.code && c.nameEn) _quoteCompanies[normName(c.code)] = String(c.nameEn).trim().toUpperCase();
+    });
   }
-  return current;
+  const n = normName(customerNumber);
+  return n && n !== 'NEW' ? (_quoteCompanies[n] || '') : '';
 }
+// Shown as a tag only when it says something the brand name doesn't.
+function companyTag(o) {
+  const c = quoteCompany(o.customerNumber);
+  return c && c !== normName(o.customerName) ? c : '';
+}
+window.addEventListener('pageshow', e => { if (e.persisted) { _quoteCompanies = null; render(); } });   // back from Quotes without a reload
 
-// Fold every selected group into targetName (typed freely by the user).
-
-// Pull a single typed name back out of its group.
-
-// A "signature" used to spot names that are probably the same customer:
-// uppercase, letters+digits only, with a leading AL/EL article removed.
-
-// Clusters of distinct customers that look like duplicates:
-// same customer number, or the same name signature.
-
-// [G2] Customer numbers on a group, ignoring the placeholder NEW.
-
-// ============================================================
-// CUSTOMER LIST (grouped by resolved name)
-// ============================================================
-
-// ============================================================
-// ITEM / PRICE INDEX
-// One entry per (grouped customer + item description): last price,
-// last date, order count and the full price history.
-// ============================================================
 // Most recent priced order for a customer + item, used by the order form hint.
-function findLastPrice(customerName, description) {
-  const cKey = normName(resolveCustomerName(customerName));
+// Same customer = same Customer Number (every brand of that company), or the same name as typed.
+function findLastPrice(customerName, customerNumber, description) {
+  const cKey = normName(customerName), num = normName(customerNumber);
   const dKey = normName(description);
-  if (!cKey || !dKey) return null;
+  if ((!cKey && !num) || !dKey) return null;
   let exact = null, partial = null;
   for (const o of state.orders) {
     if (o.unitPrice == null || isNaN(o.unitPrice)) continue;
-    if (normName(resolveCustomerName(o.customerName)) !== cKey) continue;
+    if (!((num && normName(o.customerNumber) === num) || (cKey && normName(o.customerName) === cKey))) continue;
     const od = normName(o.description);
     if (!od) continue;
     if (od === dKey) {
@@ -1924,12 +1885,12 @@ function orderTone(o) {
 }
 function orderRowHtml(o) {
   const t = orderTone(o);
-  const grouped = resolveCustomerName(o.customerName);
-  const isGrouped = normName(grouped) !== normName(o.customerName);
+  const company = companyTag(o);
   return `
     <button type="button" class="o-row" style="--s:${t[2]};" data-action="open-order" data-order-id="${attr(o.orderId)}">
       <span class="o-main">
-        <b>${dash(esc(o.customerName))}${isGrouped ? ' <span class="alias-tag" title="Shown under ' + attr(grouped) + '">' + esc(grouped) + '</span>' : ''}</b>
+        <b>${dash(esc(o.customerName))}</b>
+        ${company ? '<span class="alias-tag" title="Company in Quotes" style="align-self:flex-start;margin:2px 0;">' + esc(company) + '</span>' : ''}
         <small>${esc(o.orderId)} · ${dash(esc(o.description))}</small>
         <small>${formatNumber(o.quantity)} ${esc(o.qtyUnit || '')} · due ${formatDate(o.deadline)}</small>
       </span>
@@ -2014,8 +1975,6 @@ function renderOrderDetailModal() {
     ? Math.round((new Date(order.deadline) - new Date(order.orderDate)) / 86400000)
     : null;
   const overdue = isOverdue(order.deadline, order.deliveryStatus);
-  const grouped = resolveCustomerName(order.customerName);
-  const isGrouped = normName(grouped) !== normName(order.customerName);
 
   function field(label, value) {
     return '<div class="space-y-1"><dt class="text-[11px] uppercase tracking-wide font-bold" style="color: var(--sub);">' + esc(label) + '</dt>' +
@@ -2042,7 +2001,6 @@ function renderOrderDetailModal() {
 
         <div class="p-6 space-y-5">
           ${overdue ? '<div class="flex items-center gap-2 p-3 rounded-xl" style="background: var(--danger-soft); border: 1px solid var(--danger-line);"><i data-lucide="alert-triangle" class="w-4 h-4 shrink-0" style="color: var(--danger);"></i><p class="text-sm font-semibold" style="color: var(--danger);">This order is past its deadline and not yet delivered.</p></div>' : ''}
-          ${isGrouped ? '<div class="flex items-center gap-2 p-3 rounded-xl" style="background: var(--violet-soft); border: 1px solid rgba(124,77,190,0.26);"><i data-lucide="git-merge" class="w-4 h-4 shrink-0" style="color: var(--violet);"></i><p class="text-sm" style="color: var(--sub);">Typed as <span class="font-bold" style="color: var(--text);">' + esc(order.customerName) + '</span> — grouped under <span class="font-bold" style="color: var(--violet);">' + esc(grouped) + '</span>.</p></div>' : ''}
 
           <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;">
             ${statusBox('Production', order.productionStatus)}
@@ -2062,6 +2020,7 @@ function renderOrderDetailModal() {
             ${field('Product Type', order.productType ? productChip(order.productType) : null)}
             ${field('Customer Name', esc(order.customerName))}
             ${field('Customer Number', order.customerNumber ? '<span class="font-mono">' + esc(order.customerNumber) + '</span>' : null)}
+            ${quoteCompany(order.customerNumber) ? field('Company (from Quotes)', esc(quoteCompany(order.customerNumber))) : ''}
             ${field('Description', esc(order.description))}
             ${order.quotationRef ? field('From Quotation', '<span class="font-mono">' + esc(order.quotationRef) + '</span>') : ''}
           </dl>
@@ -2336,17 +2295,17 @@ function updateLastPriceHint() {
   if (!formEl || !hintEl) return;
 
   const customer = (formEl.querySelector('[name="customerName"]') || {}).value || '';
+  const number = (formEl.querySelector('[name="customerNumber"]') || {}).value || '';
   const description = (formEl.querySelector('[name="description"]') || {}).value || '';
 
   if (noteEl) {
-    const trimmed = customer.trim();
-    const grouped = resolveCustomerName(trimmed);
-    noteEl.innerHTML = (trimmed && normName(grouped) !== normName(trimmed))
-      ? '<i data-lucide="git-merge" class="w-3 h-3 inline-block align-[-1px]"></i> This name is merged — the order will appear under <span class="font-bold">' + esc(grouped) + '</span>.'
-      : '';
+    const company = quoteCompany(number);
+    noteEl.innerHTML = !number.trim() ? ''
+      : company ? 'Company in Quotes: <span class="font-bold">' + esc(company) + '</span>'
+      : '<span style="color: var(--sub);">This number is not a customer in Quotes, so no company is shown.</span>';
   }
 
-  const found = findLastPrice(customer, description);
+  const found = findLastPrice(customer, number, description);
   if (!found) {
     hintEl.innerHTML = (customer.trim() && description.trim())
       ? '<div class="rounded-xl px-3 py-2 text-[11px]" style="background: rgba(27,42,74,0.045); border: 1px solid var(--border); color: var(--muted);"><i data-lucide="info" class="w-3 h-3 inline-block align-[-1px]"></i> No previous price on record for this customer and item.</div>'
@@ -2470,7 +2429,7 @@ function saveForm() {
 // Each app writes and reads only its own section and ignores the other.
 // ============================================================
 const BACKUP_MAX_BYTES = 8 * 1024 * 1024;   // refuse absurdly large files
-const APP_VERSION = '8 Dec 2026 · mark completed';
+const APP_VERSION = '8 Dec 2026 · company from Quotes';
 /* [S3] The PDF tools (kept as text in this file) start only when a PDF is made, so opening the app is faster.
    Runs the stored code once, synchronously, so the code right after this call can use it. */
 function cgStartLibs(ids){
@@ -2486,7 +2445,7 @@ if('serviceWorker' in navigator && location.protocol === 'https:'){
   window.addEventListener('load', function(){ navigator.serviceWorker.register('sw.js').catch(function(){}); });
 }
         // [E5] shown in Settings so you can tell which version an icon runs
-const ALL_STORAGE_KEYS = () => [STORAGE_KEY, CUSTOMERS_STORAGE_KEY, GROUPS_STORAGE_KEY, BATCHES_STORAGE_KEY, SETTINGS_STORAGE_KEY];
+const ALL_STORAGE_KEYS = () => [STORAGE_KEY, CUSTOMERS_STORAGE_KEY, BATCHES_STORAGE_KEY, SETTINGS_STORAGE_KEY];
 
 function isIOSDevice() {
   return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -2552,7 +2511,7 @@ function backupSectionHtml() {
 function buildBackup() {
   // [M4] quotations and customers (kept by the Quotes page) travel in the same file
   return CGC.backupObject(CGC.quotationSection(), {
-    orders: state.orders, customers: state.customers, customerGroups: state.customerGroups,
+    orders: state.orders, customers: state.customers,
     batches: state.batches, settings: state.settings,
   });
 }
@@ -2600,10 +2559,9 @@ function applyBackup(res) {
     state.orders = d.orders;
     dropPaymentFields();
     state.customers = d.customers;
-    state.customerGroups = d.customerGroups;
     state.batches = d.batches;
     state.settings = { ...DEFAULT_SETTINGS, ...d.settings };
-    saveOrders(); saveCustomerMasters(); saveCustomerGroups(); saveBatches(); saveSettings();
+    saveOrders(); saveCustomerMasters(); saveBatches(); saveSettings();
     try { localStorage.removeItem(UNDO_KEY); } catch (e) {}   // Undo belongs to the orders that were replaced
   }
 }
@@ -2669,7 +2627,7 @@ function confirmStartFresh() {
     'Start fresh', 'btn-danger', () => {
       _blockedKeys.clear();
       _storageProblems.length = 0;
-      saveOrders(); saveCustomerMasters(); saveCustomerGroups(); saveBatches(); saveSettings();
+      saveOrders(); saveCustomerMasters(); saveBatches(); saveSettings();
       toast('Started fresh', 'Saving is on again.');
       render();
     });
@@ -2787,24 +2745,12 @@ function openQuoteImport(handedText) {
     const no = p.customerNumber;
     const existing = state.orders.filter(o => o.quotationRef === p.ref);
 
-    // ----- customer [G2][D3]: the order keeps the brand exactly as typed on the
-    // quotation; the customer NUMBER decides which group it rolls up under.
+    // ----- customer: the order keeps the brand exactly as typed on the quotation;
+    // its company is the Quotes customer with this number.
     const brandName = (p.brand || p.customerName || p.companyName || 'UNKNOWN').toUpperCase();
-    let groupName = null;
-    if (no && no !== 'NEW') {
-      const hits = state.orders.filter(o => String(o.customerNumber || '').trim().toUpperCase() === no)
-        .sort((a, b) => String(b.orderDate || '').localeCompare(String(a.orderDate || '')));
-      if (hits.length) groupName = resolveCustomerName(hits[0].customerName);
-    }
-    const brandKey = normName(brandName);
-    const brandKnown = state.orders.some(o => normName(o.customerName) === brandKey) || !!state.customerGroups[brandKey];
-    const inGroup = groupName ? normName(resolveCustomerName(brandName)) === normName(groupName) : false;
-    // link = add the new brand to the matched group (same effect as "Add brand")
-    const link = !!groupName && !inGroup && !brandKnown;
-    const conflict = !!groupName && !inGroup && brandKnown;
+    const company = quoteCompany(no);
 
     const used = new Set();
-    const custKey = normName(groupName || resolveCustomerName(brandName));
     const lines = p.lines.map(l => {
       const desc = normDesc(l.description);
       // 1) exact line id   2) older import without ids: same quotation + same description
@@ -2821,7 +2767,7 @@ function openQuoteImport(handedText) {
         if (unit && match.qtyUnit && match.qtyUnit !== unit) changes.push('unit ' + match.qtyUnit + ' → ' + unit);
       }
       const past = state.orders.find(o => o.quotationRef !== p.ref && normDesc(o.description) === desc &&
-        ((no && no !== 'NEW' && String(o.customerNumber || '').trim().toUpperCase() === no) || normName(resolveCustomerName(o.customerName)) === custKey));
+        ((no && no !== 'NEW' && String(o.customerNumber || '').trim().toUpperCase() === no) || normName(o.customerName) === normName(brandName)));
       const anyPast = past || state.orders.find(o => normDesc(o.description) === desc && o.productType);
       const fromQuote = PRODUCT_TYPES.indexOf(l.productType) !== -1;
       return {
@@ -2839,7 +2785,7 @@ function openQuoteImport(handedText) {
     });
 
     R = {
-      p, no, brandName, groupName, link, conflict, existing, lines,
+      p, no, brandName, company, existing, lines,
       mode: 'new',            // safe default: only lines that are not in the Tracker yet
       ackDup: false, confirmNew: false, tried: false,
       deadline: p.deadline || '',
@@ -2885,17 +2831,12 @@ function openQuoteImport(handedText) {
     h += '<div class="grid grid-cols-1 md:grid-cols-2 gap-3">' +
       '<div class="space-y-1.5"><label class="text-xs font-semibold">Customer name on the orders</label><input class="input" value="' + attr(R.brandName) + '" readonly style="background: rgba(27,42,74,0.05);"></div>' +
       '<div class="space-y-1.5"><label class="text-xs font-semibold">Customer number</label><input class="input font-mono" value="' + attr(R.no) + '" readonly style="background: rgba(27,42,74,0.05);"></div></div>';
-    const needConfirm = !R.groupName && R.no !== 'NEW';
-    if (R.groupName && R.link) {
-      h += note('violet', '<b>Matched by number.</b> ' + esc(R.no) + ' is <b>' + esc(R.groupName) + '</b> in your Tracker. The brand <b>' + esc(R.brandName) + '</b> is new and will be added to the ' + esc(R.groupName) + ' group.');
-    } else if (R.groupName && R.conflict) {
-      h += note('warning', '<b>Matched by number,</b> but <b>' + esc(R.brandName) + '</b> already exists in your Tracker as a separate customer. It will not be moved.');
-    } else if (R.groupName) {
-      h += note('violet', '<b>Matched by number.</b> ' + esc(R.no) + ' is <b>' + esc(R.groupName) + '</b> in your Tracker, so the orders go there.');
+    if (R.company) {
+      h += note('violet', '<b>Company in Quotes:</b> ' + esc(R.no) + ' is <b>' + esc(R.company) + '</b>. The orders are saved as <b>' + esc(R.brandName) + '</b> with this number.');
     } else if (R.no === 'NEW') {
       h += note('violet', '<b>New customer.</b> The orders are saved under "' + esc(R.brandName) + '" with number NEW.');
     } else {
-      h += note('danger', '<b>Number ' + esc(R.no || '(empty)') + ' is not in your Tracker.</b> It may be a typo. Check the customer card in the Quotation app. If it really is a new number, confirm below.') +
+      h += note('danger', '<b>Number ' + esc(R.no || '(empty)') + ' is not a customer in Quotes.</b> It may be a typo. Check the customer card in the Quotation app. If it really is a new number, confirm below.') +
         '<label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" id="qi-confirm" ' + (R.confirmNew ? 'checked' : '') + '> Yes, ' + esc(R.no) + ' is correct. Create "' + esc(R.brandName) + '" as a new customer.</label>' +
         (R.tried && !R.confirmNew && pl.create.length ? '<p class="text-xs font-semibold" style="color: var(--danger);">Confirm the number, or cancel and fix it in the Quotation app.</p>' : '');
     }
@@ -2977,7 +2918,7 @@ function openQuoteImport(handedText) {
   function apply() {
     R.tried = true;
     const pl = plan();
-    const needConfirm = !R.groupName && R.no !== 'NEW';
+    const needConfirm = !R.company && R.no !== 'NEW';
     if (pl.create.length && needConfirm && !R.confirmNew) return drawReview();
     if (pl.again && R.mode === 'all' && !R.ackDup) return drawReview();
     if (pl.create.some(l => !l.productType || !l.unit)) return drawReview();
@@ -2986,11 +2927,6 @@ function openQuoteImport(handedText) {
     if (!pl.again && state.orders.some(o => o.quotationRef === R.p.ref)) return startReview(R.p);
 
     try {
-      // [G2] add the new brand to the matched group (existing alias map)
-      if (pl.create.length && R.link) {
-        state.customerGroups = { ...state.customerGroups, [normName(R.brandName)]: R.groupName };
-        saveCustomerGroups();
-      }
       const created = [], updated = [];
       pl.create.forEach(l => {
         const id = getNextOrderId();
@@ -3256,7 +3192,7 @@ function handleDelegatedInput(e) {
   }
   const name = el.getAttribute && el.getAttribute('name');
   if (name === 'quantity' || name === 'producedQty' || name === 'unitPrice' || name === 'clicheValue') recalcTotalValue();
-  if (name === 'customerName' || name === 'description') updateLastPriceHint();
+  if (name === 'customerName' || name === 'customerNumber' || name === 'description') updateLastPriceHint();
 
 }
 
@@ -3692,7 +3628,7 @@ async function exportPDF() {
 function init() {
   loadOrders();
   loadCustomerMasters();
-  loadCustomerGroups();
+  try { localStorage.removeItem('century-gate-customer-groups'); } catch (e) {}   // the old brand -> company list, removed for good
   loadBatches();
   loadSettings();
 

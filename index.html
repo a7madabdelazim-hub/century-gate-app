@@ -687,7 +687,7 @@ var DEFAULT_SETTINGS = {
    and checked before use. */
 var CGC = (function(){
   var Q_KEY = "century-gate-app-v2";
-  var T = { orders:"century-gate-orders", customers:"century-gate-customers", groups:"century-gate-customer-groups",
+  var T = { orders:"century-gate-orders", customers:"century-gate-customers",
             batches:"century-gate-invoice-batches", settings:"century-gate-settings" };
   var HANDOFF = "cgc-handoff";
   var MAX = 8*1024*1024;
@@ -711,14 +711,14 @@ var CGC = (function(){
     return { customers: qa.customers, quotations: qa.quotations, company: isObj(qa.company)?qa.company:{}, settings: isObj(qa.settings)?qa.settings:{}, meta: isObj(qa.meta)?qa.meta:{} };
   }
   function cleanTracker(t){
-    return { orders: t.orders, customers: Array.isArray(t.customers)?t.customers:[], customerGroups: isObj(t.customerGroups)?t.customerGroups:{},
+    return { orders: t.orders, customers: Array.isArray(t.customers)?t.customers:[],
              batches: Array.isArray(t.batches)?t.batches:[], settings: isObj(t.settings)?t.settings:{} };
   }
   /* What is saved on this device right now (null when that part has never been saved or is unreadable). */
   function quotationSection(){ var s = read(Q_KEY); return checkQuotation(s)==="" ? cleanQuotation(s) : null; }
   function trackerSection(){
     if(!has(T.orders)) return null;
-    var t = { orders: read(T.orders), customers: read(T.customers), customerGroups: read(T.groups), batches: read(T.batches), settings: read(T.settings) };
+    var t = { orders: read(T.orders), customers: read(T.customers), batches: read(T.batches), settings: read(T.settings) };
     return checkTracker(t)==="" ? cleanTracker(t) : null;
   }
   function writeQuotation(qa){ localStorage.setItem(Q_KEY, JSON.stringify(cleanQuotation(qa))); }
@@ -726,7 +726,6 @@ var CGC = (function(){
     var c = cleanTracker(t);
     localStorage.setItem(T.orders, JSON.stringify(c.orders));
     localStorage.setItem(T.customers, JSON.stringify(c.customers));
-    localStorage.setItem(T.groups, JSON.stringify(c.customerGroups));
     localStorage.setItem(T.batches, JSON.stringify(c.batches));
     localStorage.setItem(T.settings, JSON.stringify(c.settings));
   }
