@@ -380,13 +380,17 @@ select.input option { background: #fff; color: var(--text); padding: 10px 12px; 
 .kpi-tile[class*=" c-"] .kpi-value { color: var(--t); }
 .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 999px; color: var(--t); white-space: nowrap; }
 .pill::before { content: ''; width: 7px; height: 7px; border-radius: 4px; background: currentColor; }
-.o-row { width: 100%; text-align: left; font: inherit; cursor: pointer; background: #fff; border-radius: 14px; padding: 11px 12px;
-  display: flex; justify-content: space-between; align-items: center; gap: 10px; border: 1px solid #E2E7EF; border-left: 5px solid var(--s); color: var(--text); }
-.o-row:hover { background: #FAFBFD; }
+.c-done{background:#fff;border:1px solid #E2E7EF;--t:#1C6E36}
+.o-row.c-done{opacity:.8}   /* done orders step back; .8 keeps the small text readable */
+.o-row { width: 100%; text-align: left; font: inherit; cursor: pointer; border-radius: 14px; padding: 11px 12px; border-width: 1.5px;
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; color: var(--text); }
+.o-row:hover { filter: brightness(.98); }
+.o-row .pill { background: #ffffffc0; border: 1px solid; border-color: inherit; }
+.o-row .pill::before { display: none; }
 .o-row:focus-visible, .done-btn:focus-visible, .undo-btn:focus-visible { outline: 3px solid #E3A72F; outline-offset: 2px; }
 .o-row .o-main { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
 .o-row .o-main b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.o-row .o-main small { color: #4A5468; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.o-row .o-main small { color: #3D4555; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .o-row .o-end { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: 0 0 auto; }
 .o-row .o-end small { font-size: 12px; font-weight: 700; color: var(--primary); }
 .st-box { border-radius: 14px; padding: 9px; display: flex; flex-direction: column; gap: 6px; }
@@ -1442,12 +1446,16 @@ function formatDate(iso) {
   if (isNaN(d.getTime())) return DASH;
   return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
+function daysLeft(deadline) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(deadline || ''));
+  if (!m) return null;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  return Math.round((new Date(+m[1], m[2] - 1, +m[3]) - today) / 864e5);
+}
 function isOverdue(deadline, deliveryStatus) {
-  if (!deadline) return false;
   if (deliveryStatus === 'Fully Delivered') return false;
-  const d = new Date(deadline);
-  if (isNaN(d.getTime())) return false;
-  return d.getTime() < Date.now();
+  const d = daysLeft(deadline);
+  return d !== null && d < 0;
 }
 
 // ============================================================
@@ -1877,24 +1885,28 @@ function ordersResults() {
   `;
 }
 
-// [C1] One order as a card: colour strip + status tag (amber in progress, coral late, green completed).
+// [F1] One order as a card, coloured by its delivery date: green > 3 days left, amber 0-3 days, coral late,
+// lavender no date, white and faded when completed.
 function orderTone(o) {
-  if (o.productionStatus === 'Completed') return ['green', 'Completed', '#1C9A4A'];
-  if (isOverdue(o.deadline, o.deliveryStatus)) return ['coral', 'Late', '#E2553E'];
-  return ['amber', o.productionStatus || 'In Progress', '#E3A72F'];
+  if (o.productionStatus === 'Completed') return ['done', '✓ Completed'];
+  const d = o.deliveryStatus === 'Fully Delivered' ? null : daysLeft(o.deadline);
+  if (d === null) return ['violet', 'No date'];
+  if (d < 0) return ['coral', 'Late · ' + (-d) + ' day' + (d === -1 ? '' : 's')];
+  if (d <= 3) return ['amber', d === 0 ? 'Due today' : 'Due in ' + d + ' day' + (d === 1 ? '' : 's')];
+  return ['green', 'On time · ' + d + ' days left'];
 }
 function orderRowHtml(o) {
   const t = orderTone(o);
   const company = companyTag(o);
   return `
-    <button type="button" class="o-row" style="--s:${t[2]};" data-action="open-order" data-order-id="${attr(o.orderId)}">
+    <button type="button" class="o-row c-${t[0]}" data-action="open-order" data-order-id="${attr(o.orderId)}">
       <span class="o-main">
         <b>${dash(esc(o.customerName))}</b>
         ${company ? '<span class="alias-tag" title="Company in Quotes" style="align-self:flex-start;margin:2px 0;">' + esc(company) + '</span>' : ''}
         <small>${esc(o.orderId)} · ${dash(esc(o.description))}</small>
         <small>${formatNumber(o.quantity)} ${esc(o.qtyUnit || '')} · due ${formatDate(o.deadline)}</small>
       </span>
-      <span class="o-end"><span class="pill c-${t[0]}">${esc(t[1])}</span><small>${formatSARShort(o.totalValue)}</small></span>
+      <span class="o-end"><span class="pill">${esc(t[1])}</span><small>${formatSARShort(o.totalValue)}</small></span>
     </button>`;
 }
 
@@ -2429,7 +2441,7 @@ function saveForm() {
 // Each app writes and reads only its own section and ignores the other.
 // ============================================================
 const BACKUP_MAX_BYTES = 8 * 1024 * 1024;   // refuse absurdly large files
-const APP_VERSION = '8 Dec 2026 · pick items';
+const APP_VERSION = '17 Dec 2026 · lavender + faded';
 /* [S3] The PDF tools (kept as text in this file) start only when a PDF is made, so opening the app is faster.
    Runs the stored code once, synchronously, so the code right after this call can use it. */
 function cgStartLibs(ids){

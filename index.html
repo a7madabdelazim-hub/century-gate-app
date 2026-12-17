@@ -201,13 +201,21 @@ table.q-list tbody tr:nth-child(even) td{background:var(--stripe)}
 .qa-new{background:#0A2540!important;color:#E3C77A!important;font-weight:800;border:none}
 .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:800;padding:3px 10px;border-radius:999px;color:var(--t);white-space:nowrap}
 .pill::before{content:"";width:7px;height:7px;border-radius:4px;background:currentColor}
-.q-sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.q-sum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px}
 .q-sum .k{border-radius:16px;padding:10px 12px;display:flex;flex-direction:column}
 .q-sum .k span{font-size:11px;font-weight:800;letter-spacing:.03em;color:#3D4555;text-transform:uppercase}
 .q-sum .k b{font-size:22px;line-height:1.2;color:var(--t)}
 .q-rows{display:flex;flex-direction:column;gap:8px}
 .q-row{background:#fff;border-radius:14px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;border:1px solid #E2E7EF;border-inline-start:5px solid var(--s);cursor:pointer}
 .q-row:focus-visible{outline:3px solid #E3A72F;outline-offset:2px}
+.q-row[class*=" c-"]{border:1.5px solid;border-color:var(--b)}
+.q-row.c-blue{--b:#B9CDEF;background:#E3ECFA}.q-row.c-coral{--b:#F4B3A7;background:#FFE1DC}.q-row.c-green{--b:#A8DDB8;background:#DDF5E3}.q-row.c-amber{--b:#F2D193;background:#FFF1D6}
+.q-row[class*=" c-"] small{color:#3D4555}
+.q-row[class*=" c-"] .pill{background:#ffffffc0}
+.q-tag{display:inline-block;align-self:flex-start;margin-top:3px;font-size:11.5px;font-weight:800;color:var(--t);background:#ffffffc0;border:1px solid var(--b);border-radius:999px;padding:1px 9px}
+.q-sum .k{font:inherit;text-align:start;cursor:pointer}
+.q-sum .k.on{box-shadow:0 0 0 2.5px #0A2540}
+.q-sum .k:focus-visible{outline:3px solid #E3A72F;outline-offset:2px}
 .q-row .q-main{display:flex;flex-direction:column;line-height:1.35;min-width:0}
 .q-row .q-main>span:first-child{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .q-row small{color:#4A5468;font-size:12px}
@@ -855,13 +863,21 @@ function computeLineTotal(item){
 }
 // [T1] The part of a quotation the customer took: the items that became orders (by line id, or by description for
 // older imports). A quotation with no orders yet counts in full. Only the dashboard uses this; the PDF never does.
-function soldPart(q, orders){
+function itemsInOrders(q, orders){
   var mine = (Array.isArray(orders) ? orders : []).filter(function(o){ return o && o.quotationRef===q.number; });
-  if(!mine.length) return q;
+  if(!mine.length) return [];
   var ids = {}, descs = {};
   mine.forEach(function(o){ if(o.quotationLineId) ids[o.quotationLineId] = 1; descs[String(o.description||"")] = 1; });
   var lines = trackerLines(q);
-  return Object.assign({}, q, { items: (q.items||[]).filter(function(it, i){ return (it.id && ids[it.id]) || descs[lines[i].description]; }) });
+  return (q.items||[]).filter(function(it, i){ return (it.id && ids[it.id]) || descs[lines[i].description]; });
+}
+function soldPart(q, orders){
+  var sold = itemsInOrders(q, orders);
+  return sold.length ? Object.assign({}, q, { items: sold }) : q;
+}
+// [F2] accepted (or invoiced) but not every item is in Orders yet
+function notFullyInOrders(q, orders){
+  return (q.status==="accepted"||q.status==="invoiced") && itemsInOrders(q, orders).length < (q.items||[]).length;
 }
 function computeQuotationTotals(q){
   var itemsSubtotal = q.items.reduce(function(sum,it){ return sum + computeLineTotal(it); }, 0);
@@ -1324,7 +1340,7 @@ function richField(fk, value, placeholder, multiline, extraStyle, noToolbar){
      { app:"CGC-BACKUP", v:1, exportedAt, quotationApp:{...}, orderTracker:{...} }
    Each app writes and reads only its own section and ignores the other. */
 var BACKUP_MAX_BYTES = 8*1024*1024;
-var APP_VERSION = "8 Dec 2026 · pick items";
+var APP_VERSION = "17 Dec 2026 · colour by status";
 /* [S3] The PDF tools (kept as text in this file) start only when a PDF is made, so opening the app is faster.
    Runs the stored code once, synchronously, so the code right after this call can use it. */
 function cgStartLibs(ids){
@@ -2025,28 +2041,42 @@ function renderConfirmModal(title, desc, confirmFn, cancelFn){
 /* ---------------- History ---------------- */
 var historyUI = { search:"", status:"all", deleteId:null };
 // [C1] status -> soft colour and strip colour (green accepted, blue sent, coral rejected)
+// [F2] card background: sent blue, rejected red, accepted green filled by the share of items in Orders (none = amber)
+function quoteFill(x, orders){
+  if(x.status==="sent") return {cls:"c-blue"};
+  if(x.status==="rejected") return {cls:"c-coral"};
+  if(x.status!=="accepted" && x.status!=="invoiced") return {};
+  var n = (x.items||[]).length, done = itemsInOrders(x, orders).length;
+  if(!done && n) return {cls:"c-amber", tag:"⚠ "+L2("Not in Orders","لم تُرسل للطلبات")};
+  if(done >= n) return {cls:"c-green"};
+  var p = Math.round(done/n*1000)/10, dir = document.documentElement.dir==="rtl" ? "to left" : "to right";
+  return {cls:"c-green", bg:"linear-gradient("+dir+",#DDF5E3 "+p+"%,#fff "+p+"%)", tag:L2(done+" of "+n+" items in Orders", done+" من "+n+" أصناف في الطلبات")};
+}
 var QUOTE_TONE = {accepted:["c-green","#1C9A4A"], invoiced:["c-green","#1C9A4A"], sent:["c-blue","#2C6BB8"], rejected:["c-coral","#E2553E"], expired:["c-violet","#7C4DBE"], draft:["c-grey","#8E9AB2"]};
 function renderHistoryListInner(){
   var lang = state.settings.language;
   var q = historyUI.search.toLowerCase();
+  var trackerOrders = CGC.read(CGC.T.orders);
   var list = state.quotations.filter(function(x){
     var matchQ = x.number.toLowerCase().indexOf(q)>-1 || x.customerName.toLowerCase().indexOf(q)>-1 || String(x.brand||"").toLowerCase().indexOf(q)>-1;
-    var matchStatus = historyUI.status==="all" || x.status===historyUI.status;
+    var matchStatus = historyUI.status==="all" || x.status===historyUI.status || (historyUI.status==="todo" && notFullyInOrders(x, trackerOrders));
     return matchQ && matchStatus;
   }).sort(function(a,b){ return new Date(b.date)-new Date(a.date); });
 
   var count = function(st){ return state.quotations.filter(function(x){ return x.status===st; }).length; };
-  var html = '<div class="q-sum">'+[["accepted","c-green"],["sent","c-blue"],["rejected","c-coral"]].map(function(k){
-    return '<div class="k '+k[1]+'"><span>'+statusLabel(k[0])+'</span><b>'+count(k[0])+'</b></div>';
+  var todo = state.quotations.filter(function(x){ return notFullyInOrders(x, trackerOrders); }).length;
+  var html = '<div class="q-sum">'+[["accepted","c-green","✓ "+statusLabel("accepted"),count("accepted")],["sent","c-blue","➤ "+statusLabel("sent"),count("sent")],
+    ["rejected","c-coral","✕ "+statusLabel("rejected"),count("rejected")],["todo","c-amber","⚠ "+L2("Not in Orders","لم تُرسل للطلبات"),todo]].map(function(k){
+    return '<button type="button" class="k '+k[1]+(historyUI.status===k[0]?' on':'')+'" aria-pressed="'+(historyUI.status===k[0])+'" onclick="CGA.historyStatus(\''+(historyUI.status===k[0]?'all':k[0])+'\')"><span>'+k[2]+'</span><b>'+k[3]+'</b></button>';
   }).join('')+'</div>';
   if(list.length===0){
     html += '<div class="empty-state"><div class="icon">📄</div><div style="font-weight:600">'+t("noHistory")+'</div><div class="small">'+t("noHistoryDesc")+'</div></div>';
   } else {
     html += '<div class="q-rows">';
     list.forEach(function(x){
-      var tot = computeQuotationTotals(x), tone = QUOTE_TONE[x.status] || QUOTE_TONE.draft;
-      html += '<div class="q-row" role="button" tabindex="0" style="--s:'+tone[1]+'" onclick="CGA.openPreview(\''+x.id+'\')" onkeydown="if(event.key===\'Enter\')CGA.openPreview(\''+x.id+'\')">';
-      html += '<div class="q-main">'+quoteListNameHtml(x)+'<small class="mono">'+escapeHtml(x.number)+' · '+formatDate(x.date,lang)+'</small></div>';
+      var tot = computeQuotationTotals(x), tone = QUOTE_TONE[x.status] || QUOTE_TONE.draft, fill = quoteFill(x, trackerOrders);
+      html += '<div class="q-row'+(fill.cls?' '+fill.cls:'')+'" role="button" tabindex="0" style="--s:'+tone[1]+(fill.bg?';background:'+fill.bg:'')+'" onclick="CGA.openPreview(\''+x.id+'\')" onkeydown="if(event.key===\'Enter\')CGA.openPreview(\''+x.id+'\')">';
+      html += '<div class="q-main">'+quoteListNameHtml(x)+'<small class="mono">'+escapeHtml(x.number)+' · '+formatDate(x.date,lang)+'</small>'+(fill.tag?'<span class="q-tag">'+fill.tag+'</span>':'')+'</div>';
       html += '<div class="q-end"><span class="pill '+tone[0]+'">'+statusLabel(x.status)+'</span><b>'+formatCurrency(tot.grandTotal,x.currency,lang)+'</b></div>';
       html += '<button class="btn btn-neu btn-icon btn-danger" style="width:32px;height:32px;padding:0;flex:0 0 auto" onclick="event.stopPropagation();CGA.confirmDeleteQuotation(\''+x.id+'\')" title="'+t("delete")+'" aria-label="'+t("delete")+'">'+ICONS.trash+'</button>';
       html += '</div>';
@@ -2062,8 +2092,8 @@ function renderHistory(){
   html += '<div style="position:relative;flex:1;min-width:200px"><span style="position:absolute;top:50%;transform:translateY(-50%);left:12px;color:var(--muted-foreground)">'+ICONS.search+'</span>';
   html += '<input class="input" data-fk="historySearch" style="padding-inline-start:34px" placeholder="'+t("searchByNumber")+'" value="'+escapeHtml(historyUI.search)+'" oninput="CGA.historySearch(this.value)"/></div>';
   html += '<select class="input" style="width:auto" onchange="CGA.historyStatus(this.value)">';
-  ["all","draft","sent","accepted","rejected","expired","invoiced"].forEach(function(s){
-    html += '<option value="'+s+'" '+(historyUI.status===s?'selected':'')+'>'+(s==="all"?t("allStatuses"):statusLabel(s))+'</option>';
+  ["all","todo","draft","sent","accepted","rejected","expired","invoiced"].forEach(function(s){
+    html += '<option value="'+s+'" '+(historyUI.status===s?'selected':'')+'>'+(s==="all"?t("allStatuses"):s==="todo"?L2("Not in Orders","لم تُرسل للطلبات"):statusLabel(s))+'</option>';
   });
   html += '</select></div>';
 
