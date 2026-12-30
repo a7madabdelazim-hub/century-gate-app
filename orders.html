@@ -410,6 +410,19 @@ select.input option { background: #fff; color: var(--text); padding: 10px 12px; 
 .pl-row .pl-q { text-align: right; }
 .pl-head { font-size: 12px; font-weight: 700; color: var(--muted); }
 .pl-del { height: 44px; padding: 0; color: var(--danger); }
+.pl-item { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.pl-found { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; }
+.pl-found:empty { display: none; }
+.pl-chip { display: inline-flex; align-items: center; border-radius: 999px; padding: 3px 10px; font-weight: 700; border: 1px solid; }
+.pl-ok { background: #DDF5E3; border-color: #A8DDB8; color: #1C6E36; }
+.pl-cl { background: #FFF1D6; border-color: #F2D193; color: #8A5200; }
+.pl-none { background: #EEF0F4; border-color: #D5DAE3; color: #3D4555; }
+.pl-src { width: 100%; font-size: 11.5px; color: #4A5468; }
+.pl-pickb { font: inherit; font-size: 12.5px; font-weight: 700; border: 1.5px solid #CDB8EE; background: #EEE6FA; color: #5B3A9A; border-radius: 999px; padding: 4px 11px; min-height: 34px; cursor: pointer; text-align: left; }
+.pl-type { font: inherit; font-size: 12px; font-weight: 700; border: 0; background: none; color: #1E4E8C; text-decoration: underline; cursor: pointer; padding: 4px 2px; }
+.pl-man { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pl-man label { font-size: 11px; font-weight: 800; color: #3D4555; text-transform: uppercase; display: flex; flex-direction: column; gap: 3px; }
+.pl-pickb:focus-visible, .pl-type:focus-visible { outline: 3px solid #E3A72F; outline-offset: 2px; }
 
 /* ---- misc ---- */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -1671,12 +1684,84 @@ function plFilled() { return PL.filter(r => String(r.n).trim() && String(r.q).tr
 function plRowsHtml() { return PL.map(plRowHtml).join(''); }
 function plRowHtml(r, i) {
   return `
-    <div class="pl-row">
+    <div class="pl-item"><div class="pl-row">
       <textarea class="input pl-n" rows="1" data-pl-i="${i}" data-pl-f="n" placeholder="Item name" aria-label="Item ${i + 1}" autocapitalize="characters" autocomplete="off">${esc(r.n)}</textarea>
       <input class="input pl-q" data-pl-i="${i}" data-pl-f="q" value="${attr(r.q)}" placeholder="0" aria-label="Qty ${i + 1}" inputmode="numeric" autocomplete="off">
       <button data-action="pl-del" data-i="${i}" class="btn btn-ghost pl-del" aria-label="Delete item ${i + 1}"><i data-lucide="x" class="w-4 h-4"></i></button>
-    </div>`;
+    </div><div class="pl-found" id="pl-found-${i}" aria-live="polite">${plFoundHtml(r, i)}</div></div>`;
 }
+
+// [P2] Customer number + cliché come from the matching order IN PROGRESS (30 Dec 2026).
+// The customer name in the line narrows the search to that customer; without it the item words alone decide.
+// Words are compared loosely (PTD ignored, BAGS = BAG, SAT ~ SATCHEL); an equal size such as 15X15 helps.
+// When two customers fit equally, or nothing fits clearly, the user taps the right order. Nothing is guessed.
+const PL_SKIP = new Set(['PTD', 'PTS', 'WITH', 'CM', 'GSM', 'PCS', 'PC', 'AND', 'THE', 'OF', '-', '+']);
+const PL_GENERIC = new Set(['BAG', 'BOX', 'SHEET', 'CUP', 'PAPER', 'PRINTED', 'SINGLE', 'DOUBLE', 'DBL', 'LARGE', 'SMALL', 'PE', 'INSIDE', 'WINDOW', 'LID']);
+let PLX = null;   // index, rebuilt each time the Production tab is drawn
+function plIndex() {
+  if (PLX) return PLX;
+  const names = {}, okNum = n => /^\d{6,}$/.test(String(n || '').trim());
+  const add = (name, num) => { const k = normName(name); if (k && okNum(num)) (names[k] = names[k] || new Set()).add(String(num).trim()); };
+  state.orders.forEach(o => add(o.customerName, o.customerNumber));
+  const qa = CGC.read(CGC.Q_KEY);
+  (qa && Array.isArray(qa.customers) ? qa.customers : []).forEach(c => { if (!c) return; add(c.nameEn, c.code); (Array.isArray(c.brands) ? c.brands : []).forEach(b => add(b, c.code)); });
+  const list = Object.keys(names).sort((a, b) => b.length - a.length).map(k => ({ name: k, nums: [...names[k]], re: new RegExp('(^|[^A-Z0-9])' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^A-Z0-9])') }));
+  PLX = { names: list, open: state.orders.filter(o => o.productionStatus !== 'Completed') };
+  return PLX;
+}
+function plTokens(text, name) {
+  let t = ' ' + normName(text).replace(/[×*]/g, 'X').replace(/[|(),]/g, ' ') + ' ';
+  if (name) t = t.split(' ' + name + ' ').join(' ');
+  const all = t.split(' ').filter(w => w && !PL_SKIP.has(w));
+  return { w: all.filter(x => !/\d/.test(x)).map(x => x.length > 3 && x.endsWith('S') ? x.slice(0, -1) : x), n: all.filter(x => /\d/.test(x)) };
+}
+function plMatch(text, chosen) {
+  const X = plIndex(), line = ' ' + normName(text) + ' ';
+  const c = X.names.find(x => x.re.test(line)) || null;
+  let list = X.open;
+  if (c) { list = list.filter(o => c.nums.includes(String(o.customerNumber || '').trim())); if (chosen) list = list.filter(o => String(o.customerNumber).trim() === chosen); }
+  if (c && !list.length) return { c, none: 'No order in progress for ' + c.name };
+  const tok = plTokens(text, c && c.name);
+  const same = (a, b) => a === b || (Math.min(a.length, b.length) >= 3 && (a.startsWith(b) || b.startsWith(a)));
+  const sc = list.map(o => {
+    const t = plTokens(o.description, normName(o.customerName)), hit = t.w.filter(x => tok.w.some(m => same(m, x)));
+    return { o, sp: hit.filter(x => !PL_GENERIC.has(x)).length, all: hit.length, num: t.n.filter(x => tok.n.includes(x)).length, extra: t.w.length - hit.length, brand: c && normName(o.customerName) === c.name ? 1 : 0 };
+  }).sort((a, b) => b.sp - a.sp || b.all - a.all || b.num - a.num || b.brand - a.brand || a.extra - b.extra || String(b.o.orderDate || '').localeCompare(String(a.o.orderDate || '')));
+  const best = sc[0], ok = best && (c ? best.all + best.num > 0 : best.sp + best.num > 0);
+  const seen = new Set(), uniq = arr => arr.filter(o => { const k = o.customerNumber + '|' + normName(o.description); if (seen.has(k)) return false; seen.add(k); return true; });
+  if (!ok) return { c, pick: c ? uniq(sc.map(x => x.o)).slice(0, 4) : [], none: c ? '' : 'No order in progress matches' };
+  const tie = sc.filter(x => x !== best && String(x.o.customerNumber) !== String(best.o.customerNumber) && x.sp === best.sp && x.all === best.all && x.num === best.num);
+  if (tie.length && !c) return { c, pick: uniq([best.o].concat(tie.map(x => x.o))).slice(0, 4) };   // two customers fit equally: ask
+  return { c, o: best.o };
+}
+function plResolve(r) {
+  if (!String(r.n || '').trim()) return { m: null, o: null };
+  const m = plMatch(r.n, r.chosen);
+  const picked = r.pick && plIndex().open.find(o => o.orderId === r.pick);
+  return { m, o: picked || m.o || null };
+}
+function plNum(r) { if (r.num) return r.num; const o = plResolve(r).o; return o ? String(o.customerNumber || '').trim() : ''; }
+function plCl(r) { if (r.cl) return r.cl; const o = plResolve(r).o; return o && o.clicheValue != null && o.clicheValue !== '' ? String(o.clicheValue) : ''; }
+function plFoundHtml(r, i) {
+  const { m, o } = plResolve(r);
+  if (!m) return '';
+  let h = '';
+  if (m.c && m.c.nums.length > 1 && !r.chosen && !o && !(m.none && !m.pick)) {
+    h += '<span>' + esc(m.c.name) + ' has ' + m.c.nums.length + ' numbers:</span>' + m.c.nums.map(n => '<button type="button" class="pl-pickb" data-action="pl-num" data-i="' + i + '" data-n="' + attr(n) + '">' + esc(n) + (quoteCompany(n) ? ' · ' + esc(quoteCompany(n)) : '') + '</button>').join('');
+  }
+  if (o) {
+    h += '<span class="pl-chip pl-ok">' + esc(o.orderId) + ' · ' + esc(normName(o.customerName)) + ' → ' + esc(String(o.customerNumber || '—')) + '</span>' +
+      (o.clicheValue != null && o.clicheValue !== '' ? '<span class="pl-chip pl-cl">Cliché ' + esc(String(o.clicheValue)) + '</span>' : '<span class="pl-chip pl-none">No cliché on this order: —</span>') +
+      '<span class="pl-src">' + esc(o.description) + '</span>';
+  } else if (m.pick && m.pick.length) {
+    h += '<span style="width:100%;">' + (m.c ? 'Which ' + esc(m.c.name) + ' order?' : 'Which order?') + '</span>' + m.pick.map(p => '<button type="button" class="pl-pickb" data-action="pl-pick" data-i="' + i + '" data-id="' + attr(p.orderId) + '">' + esc(normName(p.customerName)) + ' · ' + esc(p.description) + (p.clicheValue ? ' · ' + esc(String(p.clicheValue)) : '') + '</button>').join('');
+  } else h += '<span class="pl-chip pl-none">' + esc(m.none || 'Not found') + '</span>';
+  h += '<button type="button" class="pl-type" data-action="pl-type" data-i="' + i + '" aria-expanded="' + !!r.open + '">' + (r.open ? 'Hide' : 'Type it') + '</button>';
+  if (r.open) h += '<div class="pl-man"><label>Customer no.<input class="input" data-pl-i="' + i + '" data-pl-f="num" value="' + attr(r.num || '') + '" placeholder="' + attr(o ? String(o.customerNumber || '') : '') + '" inputmode="numeric" autocomplete="off"></label>' +
+    '<label>Cliché<input class="input" data-pl-i="' + i + '" data-pl-f="cl" value="' + attr(r.cl || '') + '" placeholder="' + attr(o && o.clicheValue ? String(o.clicheValue) : '—') + '" inputmode="numeric" autocomplete="off"></label></div>';
+  return h;
+}
+function plRefresh(i) { const el = document.getElementById('pl-found-' + i); if (el) el.innerHTML = plFoundHtml(PL[i], i); }
 /* Long item names wrap onto more lines instead of being cut off. */
 function plFit(t) { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }
 /* Add a row without a full redraw, and focus it in the same tap so the iPhone keyboard stays up. */
@@ -1689,8 +1774,9 @@ function plAdd() {
   const ins = box.querySelectorAll('[data-pl-f="n"]'); ins[ins.length - 1].focus();
 }
 function renderProductionContent() {
+  PLX = null;   // pick up orders added or completed since last time
   return `
-    ${pageHeader('Production list', 'Type the items and qty, then share them as a picture')}
+    ${pageHeader('Production list', 'Type the item (with or without the customer name) and qty. Customer number and cliché come from the order in progress.')}
     <div class="card p-4 space-y-2 fade-up">
       <div class="pl-row pl-head"><span>Item</span><span style="text-align:right;">Qty</span><span></span></div>
       <div id="pl-rows" class="space-y-2">${plRowsHtml()}</div>
@@ -1699,9 +1785,10 @@ function renderProductionContent() {
     <button data-action="pl-share" class="btn btn-primary fade-up" style="width:100%;"><i data-lucide="send" class="w-4 h-4"></i> Share picture to WhatsApp</button>
     <button data-action="pl-clear" class="btn btn-ghost fade-up" style="width:100%;"><i data-lucide="trash-2" class="w-4 h-4"></i> Clear list</button>`;
 }
-/* The list as a PNG (1080 px wide): navy header with gold line, two columns Item | Qty, striped rows. */
+/* The list as a PNG (1080 px wide): navy header with gold line, columns Item | Customer no. | Cliché | Qty, striped rows. */
 function plPicture(rows) {
-  const W = 1080, PAD = 48, colQ = 170, colN = W - PAD * 2 - colQ, LH = 40;
+  const W = 1080, PAD = 48, colQ = 160, colC = 140, colU = 210, colN = W - PAD * 2 - colQ - colC - colU, LH = 40;
+  const xU = PAD + colN + 10, xC = W - PAD - colQ - 16, xQ = W - PAD - 16;   // customer no. (left), cliché and qty (right)
   const FONT = '-apple-system, "Segoe UI", Roboto, Arial, sans-serif', fRow = '500 30px ' + FONT;
   const meas = document.createElement('canvas').getContext('2d');
   function wrap(text) {
@@ -1721,12 +1808,15 @@ function plPicture(rows) {
   let y = HEAD + 16;
   g.fillStyle = '#EEF2F7'; g.fillRect(PAD, y, W - PAD * 2, TH);
   g.fillStyle = '#0A2540'; g.font = '700 26px ' + FONT; g.fillText('ITEM', PAD + 16, y + 42);
-  g.textAlign = 'right'; g.fillText('QTY', W - PAD - 16, y + 42); g.textAlign = 'left';
+  g.fillText('CUSTOMER NO.', xU, y + 42);
+  g.textAlign = 'right'; g.fillText('CLICHÉ', xC, y + 42); g.fillText('QTY', xQ, y + 42); g.textAlign = 'left';
   y += TH;
   laid.forEach((x, i) => {
     g.fillStyle = i % 2 ? '#EEF6FF' : '#FFFFFF'; g.fillRect(PAD, y, W - PAD * 2, x.h);
     g.fillStyle = '#0F1B2D'; g.font = fRow; x.n.forEach((t, k) => g.fillText(t, PAD + 16, y + 44 + k * LH));
-    g.font = '700 32px ' + FONT; g.textAlign = 'right'; g.fillText(String(x.r.q).trim(), W - PAD - 16, y + 44); g.textAlign = 'left';
+    g.font = '500 28px ' + FONT; g.fillText(plNum(x.r) || '—', xU, y + 44);
+    g.textAlign = 'right'; g.fillText(plCl(x.r) || '—', xC, y + 44);
+    g.font = '700 30px ' + FONT; g.fillText(String(x.r.q).trim(), xQ, y + 44); g.textAlign = 'left';
     g.fillStyle = '#DCE2EA'; g.fillRect(PAD, y + x.h - 1, W - PAD * 2, 1);
     y += x.h;
   });
@@ -2441,7 +2531,7 @@ function saveForm() {
 // Each app writes and reads only its own section and ignores the other.
 // ============================================================
 const BACKUP_MAX_BYTES = 8 * 1024 * 1024;   // refuse absurdly large files
-const APP_VERSION = '17 Dec 2026 · lavender + faded';
+const APP_VERSION = '30 Dec 2026 · production auto-fill';
 /* [S3] The PDF tools (kept as text in this file) start only when a PDF is made, so opening the app is faster.
    Runs the stored code once, synchronously, so the code right after this call can use it. */
 function cgStartLibs(ids){
@@ -3151,6 +3241,9 @@ function handleDelegatedClick(e) {
     case 'pl-del':          PL.splice(+el.dataset.i, 1); if (!PL.length) PL.push({ n: '', q: '' }); plSave(); return render();
     case 'pl-clear':        if (!confirm('Clear the whole list?')) return; PL = [{ n: '', q: '' }]; plSave(); return render();
     case 'pl-share':        return plShare();
+    case 'pl-num':  { const r = PL[+el.dataset.i]; if (!r) return; r.chosen = el.dataset.n; r.pick = null; plSave(); return plRefresh(+el.dataset.i); }
+    case 'pl-pick': { const r = PL[+el.dataset.i]; if (!r) return; r.pick = el.dataset.id; plSave(); return plRefresh(+el.dataset.i); }
+    case 'pl-type': { const r = PL[+el.dataset.i]; if (!r) return; r.open = !r.open; plSave(); plRefresh(+el.dataset.i); if (r.open) { const f = document.querySelector('#pl-found-' + el.dataset.i + ' input'); if (f) f.focus(); } return; }
     case 'backup-export':   return exportBackup();
     case 'backup-restore':  return pickBackupFile();
     case 'storage-fresh':   return confirmStartFresh();
@@ -3213,7 +3306,8 @@ function handleDelegatedInput(e) {
 
   if (el.dataset && el.dataset.plF) {   // [P1] typing in the list: save only, no redraw (keeps the iPhone keyboard open)
     const r = PL[+el.dataset.plI]; if (!r) return;
-    if (el.dataset.plF === 'n') { const pos = el.selectionStart; r.n = el.value.replace(/\n/g, ' ').toUpperCase(); if (el.value !== r.n) { el.value = r.n; try { el.setSelectionRange(pos, pos); } catch (e) {} } plFit(el); }
+    if (el.dataset.plF === 'n') { const pos = el.selectionStart; r.n = el.value.replace(/\n/g, ' ').toUpperCase(); if (el.value !== r.n) { el.value = r.n; try { el.setSelectionRange(pos, pos); } catch (e) {} } plFit(el); r.chosen = null; r.pick = null; plRefresh(+el.dataset.plI); }
+    else if (el.dataset.plF === 'num' || el.dataset.plF === 'cl') { r[el.dataset.plF] = el.value.trim().toUpperCase(); }   // typed by hand: wins over the order
     else { r.q = el.value; }
     plSave(); return;
   }
