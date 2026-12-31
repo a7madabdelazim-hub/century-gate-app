@@ -2,7 +2,8 @@
 <html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<script>/* [Z1] whole app a bit bigger on phones (1 Jan 2027) */(function(){var Z=1.20,m=document.querySelector('meta[name=viewport]');function set(){var w=screen.width,h=screen.height,land=window.matchMedia&&matchMedia('(orientation: landscape)').matches,d=land?Math.max(w,h):Math.min(w,h);if(!m||!d||d>=900||Z===1)return;m.setAttribute('content','width='+Math.round(d/Z)+', viewport-fit=cover');}set();addEventListener('orientationchange',function(){setTimeout(set,250);});})();</script>
 <title>Century Gate — Quotation &amp; Sales Management</title>
 <meta name="theme-color" content="#0A2540"/>
 <meta name="apple-mobile-web-app-capable" content="yes"/>
@@ -221,6 +222,19 @@ table.q-list tbody tr:nth-child(even) td{background:var(--stripe)}
 .q-row small{color:#4A5468;font-size:12px}
 .q-row .q-end{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:0 0 auto}
 .q-row .q-end b{font-size:13px;color:#0A2540}
+/* [Z1] finger-size buttons (at least 40px) */
+.btn-sm{min-height:40px}
+.btn-icon{width:40px;height:40px}
+.rich-btn{height:40px;min-width:40px}
+.rich-sw{height:34px;width:34px;min-width:34px}
+/* [Z1] grids may shrink to the (zoomed) phone width instead of pushing the page sideways */
+.grid2{grid-template-columns:minmax(0,1fr)}
+@media (min-width:768px){.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid4{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (min-width:1024px){.grid4{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.grid2>*,.grid3>*,.grid4>*{min-width:0;overflow-wrap:anywhere}
+.grid2 .btn{white-space:normal;min-width:0}
 </style>
 </head>
 <body>
@@ -1340,7 +1354,7 @@ function richField(fk, value, placeholder, multiline, extraStyle, noToolbar){
      { app:"CGC-BACKUP", v:1, exportedAt, quotationApp:{...}, orderTracker:{...} }
    Each app writes and reads only its own section and ignores the other. */
 var BACKUP_MAX_BYTES = 8*1024*1024;
-var APP_VERSION = "17 Dec 2026 · colour by status";
+var APP_VERSION = "1 Jan 2027 · bigger";
 /* [S3] The PDF tools (kept as text in this file) start only when a PDF is made, so opening the app is faster.
    Runs the stored code once, synchronously, so the code right after this call can use it. */
 function cgStartLibs(ids){
@@ -1920,12 +1934,7 @@ function renderDashboard(){
   if(recent.length===0){
     html += '<div class="empty-state small">'+t("noHistory")+'</div>';
   } else {
-    html += '<table class="q-list"><thead><tr><th>'+t("quotationNumber")+'</th><th>'+t("customer")+'</th><th>'+t("date")+'</th><th>'+t("status")+'</th><th class="text-end">'+t("amount")+'</th></tr></thead><tbody>';
-    recent.forEach(function(x){
-      var tot = computeQuotationTotals(x);
-      html += '<tr style="cursor:pointer" onclick="CGA.openPreview(\''+x.id+'\')"><td class="mono">'+escapeHtml(x.number)+'</td><td>'+quoteListNameHtml(x)+'</td><td>'+formatDate(x.date,lang)+'</td><td><span class="'+statusBadgeClass(x.status)+'">'+statusLabel(x.status)+'</span></td><td class="text-end">'+formatCurrency(tot.grandTotal,x.currency,lang)+'</td></tr>';
-    });
-    html += '</tbody></table>';
+    html += '<div class="q-rows">' + recent.map(function(x){ return quoteCardHtml(x, trackerOrders, false); }).join('') + '</div>';   // [Z2] cards fit the phone (the table was wider than the screen)
   }
   html += '</div></div>';
   html += '</div>';
@@ -1959,8 +1968,8 @@ function renderCustomerListInner(){
       html += '<div style="text-align:end;flex-shrink:0"><div class="small muted">'+custQuotes.length+' '+t("quotations").toLowerCase()+'</div>';
       if(custQuotes.length>0) html += '<div class="small" style="font-weight:600;color:#059669">'+formatCurrency(total,"SAR",lang)+'</div>';
       html += '<div style="display:flex;gap:4px;margin-top:6px;justify-content:flex-end">';
-      html += '<button class="btn btn-neu btn-icon" style="width:28px;height:28px;padding:0" onclick="event.stopPropagation();CGA.openCustomerModal(\''+c.id+'\')">'+ICONS.edit+'</button>';
-      html += '<button class="btn btn-neu btn-icon btn-danger" style="width:28px;height:28px;padding:0" onclick="event.stopPropagation();CGA.confirmDeleteCustomer(\''+c.id+'\')">'+ICONS.trash+'</button>';
+      html += '<button class="btn btn-neu btn-icon" style="width:40px;height:40px;padding:0" onclick="event.stopPropagation();CGA.openCustomerModal(\''+c.id+'\')">'+ICONS.edit+'</button>';
+      html += '<button class="btn btn-neu btn-icon btn-danger" style="width:40px;height:40px;padding:0" onclick="event.stopPropagation();CGA.confirmDeleteCustomer(\''+c.id+'\')">'+ICONS.trash+'</button>';
       html += '</div></div></div>';
     });
   }
@@ -2073,17 +2082,21 @@ function renderHistoryListInner(){
     html += '<div class="empty-state"><div class="icon">📄</div><div style="font-weight:600">'+t("noHistory")+'</div><div class="small">'+t("noHistoryDesc")+'</div></div>';
   } else {
     html += '<div class="q-rows">';
-    list.forEach(function(x){
+    list.forEach(function(x){ html += quoteCardHtml(x, trackerOrders, true); });
+    html += '</div>';
+  }
+  return html;
+}
+// [Z2] one quotation as a coloured card (quotations list and dashboard)
+function quoteCardHtml(x, trackerOrders, withDelete){
+      var lang = state.settings.language, html = '';
       var tot = computeQuotationTotals(x), tone = QUOTE_TONE[x.status] || QUOTE_TONE.draft, fill = quoteFill(x, trackerOrders);
       html += '<div class="q-row'+(fill.cls?' '+fill.cls:'')+'" role="button" tabindex="0" style="--s:'+tone[1]+(fill.bg?';background:'+fill.bg:'')+'" onclick="CGA.openPreview(\''+x.id+'\')" onkeydown="if(event.key===\'Enter\')CGA.openPreview(\''+x.id+'\')">';
       html += '<div class="q-main">'+quoteListNameHtml(x)+'<small class="mono">'+escapeHtml(x.number)+' · '+formatDate(x.date,lang)+'</small>'+(fill.tag?'<span class="q-tag">'+fill.tag+'</span>':'')+'</div>';
       html += '<div class="q-end"><span class="pill '+tone[0]+'">'+statusLabel(x.status)+'</span><b>'+formatCurrency(tot.grandTotal,x.currency,lang)+'</b></div>';
-      html += '<button class="btn btn-neu btn-icon btn-danger" style="width:32px;height:32px;padding:0;flex:0 0 auto" onclick="event.stopPropagation();CGA.confirmDeleteQuotation(\''+x.id+'\')" title="'+t("delete")+'" aria-label="'+t("delete")+'">'+ICONS.trash+'</button>';
+      if(withDelete) html += '<button class="btn btn-neu btn-icon btn-danger" style="width:40px;height:40px;padding:0;flex:0 0 auto" onclick="event.stopPropagation();CGA.confirmDeleteQuotation(\''+x.id+'\')" title="'+t("delete")+'" aria-label="'+t("delete")+'">'+ICONS.trash+'</button>';
       html += '</div>';
-    });
-    html += '</div>';
-  }
-  return html;
+      return html;
 }
 
 function renderHistory(){
