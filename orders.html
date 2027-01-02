@@ -2,8 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<script>/* [Z1] whole app a bit bigger on phones (1 Jan 2027) */(function(){var Z=1.20,m=document.querySelector('meta[name=viewport]');function set(){var w=screen.width,h=screen.height,land=window.matchMedia&&matchMedia('(orientation: landscape)').matches,d=land?Math.max(w,h):Math.min(w,h);if(!m||!d||d>=900||Z===1)return;m.setAttribute('content','width='+Math.round(d/Z)+', viewport-fit=cover');}set();addEventListener('orientationchange',function(){setTimeout(set,250);});})();</script>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<script>/* [L1] zoom locked. iPhones may ignore the tag above, so the pinch gesture is refused here too */
+['gesturestart','gesturechange'].forEach(function(t){document.addEventListener(t,function(e){e.preventDefault();},{passive:false});});
+(function(){var m=document.querySelector('meta[name=viewport]'),d=Math.min(screen.width,screen.height);if(d&&d<900){var w=Math.round(d/0.9),k=(d/w).toFixed(4);m.setAttribute('content','width='+w+', initial-scale='+k+', minimum-scale='+k+', maximum-scale='+k+', user-scalable=no, viewport-fit=cover');}})();
+</script>
 <meta name="theme-color" content="#F5F2EA">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Century Gate">
@@ -480,6 +483,8 @@ button, nav, aside { -webkit-user-select: none; user-select: none; }
 .o-row .o-head b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .o-row .o-desc, .o-row .o-foot small { color: #3D4555; font-size: 12px; line-height: 1.35; }
 .o-row .o-foot .o-amt { font-weight: 800; color: var(--primary); white-space: nowrap; }
+/* [L1] scrolling only: no two-finger zoom, no double-tap zoom */
+*{touch-action:pan-x pan-y}
 </style>
 <!-- [B1] Everything below used to load from the internet. It is now inside the file so the app works offline. -->
 <style id="tailwind-built">/* Tailwind CSS v3.4.17, pre-built: only the classes this file uses */
@@ -2528,7 +2533,7 @@ function saveForm() {
 // Each app writes and reads only its own section and ignores the other.
 // ============================================================
 const BACKUP_MAX_BYTES = 8 * 1024 * 1024;   // refuse absurdly large files
-const APP_VERSION = '1 Jan 2027 · bigger';
+const APP_VERSION = '2 Jan 2027 · fixed size';
 /* [S3] The PDF tools (kept as text in this file) start only when a PDF is made, so opening the app is faster.
    Runs the stored code once, synchronously, so the code right after this call can use it. */
 function cgStartLibs(ids){
